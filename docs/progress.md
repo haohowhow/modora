@@ -17,9 +17,14 @@
   - Vue 3 + TypeScript + Vite + Naive UI + Vitest.
   - `vite.config.ts` bound to `127.0.0.1:5173` proxying `/api`, `/sub`, `/healthz`, `/readyz` to `127.0.0.1:8765`.
   - Initial shell reads `/api/v1/meta` and renders backend version & schema status.
+- **Container Verification**:
+  - Rootless Docker Engine `29.10.2` + Docker Compose `v5.8.1` installed under user space with `uidmap` subordinate UID/GID mapping, running as `systemd --user` service (`docker.service`) with linger enabled.
+  - `make image` succeeded (`modora:2c27363`).
+  - Container smoke test passed: `/healthz` 200, `/readyz` 200 (db ok, migrations `0001_init.sql`, key valid), `/api/v1/meta` reports embedded web UI, `/` serves `<title>Modora</title>`.
+  - `compose.yaml` validated with `docker compose config --quiet`.
 - **Unverified / Deferred Items**:
-  - Docker image build (`make image`) and `go test -race ./...` (requires Docker daemon / C toolchain for race detector).
   - iPhone Surge real-device verification (scheduled for M5).
+  - `go test -race ./...` (no local C compiler; CI runs it).
 
 ## Next Milestone: M1 — Offline Surge Compiler
 
