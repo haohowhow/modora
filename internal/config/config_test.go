@@ -1,0 +1,65 @@
+package config
+
+import (
+	"testing"
+	"time"
+)
+
+func TestLoadDefaults(t *testing.T) {
+	t.Setenv("MODORA_LISTEN", "")
+	t.Setenv("MODORA_DB", "")
+	t.Setenv("MODORA_PUBLIC_URL", "")
+	t.Setenv("MODORA_KEY_FILE", "")
+	t.Setenv("MODORA_CHECK_INTERVAL", "")
+	t.Setenv("MODORA_RETAIN_RELEASES", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.Listen != "127.0.0.1:8765" {
+		t.Errorf("Listen = %q, want %q", cfg.Listen, "127.0.0.1:8765")
+	}
+	if cfg.DBPath != "data/modora.db" {
+		t.Errorf("DBPath = %q, want %q", cfg.DBPath, "data/modora.db")
+	}
+	if cfg.CheckInterval != 6*time.Hour {
+		t.Errorf("CheckInterval = %v, want %v", cfg.CheckInterval, 6*time.Hour)
+	}
+	if cfg.RetainReleases != 30 {
+		t.Errorf("RetainReleases = %d, want 30", cfg.RetainReleases)
+	}
+}
+
+func TestLoadOverridesAndValidation(t *testing.T) {
+	t.Setenv("MODORA_LISTEN", "0.0.0.0:9000")
+	t.Setenv("MODORA_DB", "/data/modora.db")
+	t.Setenv("MODORA_PUBLIC_URL", "https://modora.example.test/")
+	t.Setenv("MODORA_CHECK_INTERVAL", "2h")
+	t.Setenv("MODORA_RETAIN_RELEASES", "50")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.PublicURL != "https://modora.example.test" {
+		t.Errorf("PublicURL = %q, want trailing slash trimmed", cfg.PublicURL)
+	}
+	if cfg.CheckInterval != 2*time.Hour {
+		t.Errorf("CheckInterval = %v, want 2h", cfg.CheckInterval)
+	}
+	if cfg.RetainReleases != 50 {
+		t.Errorf("RetainReleases = %d, want 50", cfg.RetainReleases)
+	}
+
+	t.Setenv("MODORA_CHECK_INTERVAL", "-5m")
+	if _, err := Load(); err == nil {
+		t.Error("expected error for negative MODORA_CHECK_INTERVAL")
+	}
+
+	t.Setenv("MODORA_CHECK_INTERVAL", "1h")
+	t.Setenv("MODORA_RETAIN_RELEASES", "0")
+	if _, err := Load(); err == nil {
+		t.Error("expected error for zero MODORA_RETAIN_RELEASES")
+	}
+}

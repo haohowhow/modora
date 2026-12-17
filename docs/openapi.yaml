@@ -1,0 +1,108 @@
+openapi: 3.1.0
+info:
+  title: Modora API
+  version: 0.1.0-dev
+  description: |
+    Self-hosted Surge module aggregation service API.
+    See DEVELOPMENT.md Section 6 for contract evolution across milestones.
+servers:
+  - url: http://127.0.0.1:8765
+    description: Local development server
+paths:
+  /healthz:
+    get:
+      summary: Process liveness probe
+      responses:
+        '200':
+          description: Process is alive
+  /readyz:
+    get:
+      summary: Readiness probe (database, migrations, master key)
+      responses:
+        '200':
+          description: Service is ready
+        '503':
+          description: Service is not ready
+  /api/v1/meta:
+    get:
+      summary: Backend version and schema metadata
+      responses:
+        '200':
+          description: Current backend metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, version, commit, build_time, schema_version, webui_embedded]
+                properties:
+                  name:
+                    type: string
+                  version:
+                    type: string
+                  commit:
+                    type: string
+                  build_time:
+                    type: string
+                  schema_version:
+                    type: string
+                  webui_embedded:
+                    type: boolean
+  /api/v1/sessions:
+    post:
+      summary: Create administrator session (planned M3)
+      responses:
+        '501':
+          description: Not yet implemented
+  /api/v1/modules:
+    get:
+      summary: List module instances (planned M2/M3)
+      responses:
+        '501':
+          description: Not yet implemented
+    post:
+      summary: Import module instance from URL, text, or file (planned M2/M3)
+      responses:
+        '501':
+          description: Not yet implemented
+  /api/v1/subscriptions:
+    get:
+      summary: List subscriptions (planned M3)
+      responses:
+        '501':
+          description: Not yet implemented
+    post:
+      summary: Create subscription (planned M3)
+      responses:
+        '501':
+          description: Not yet implemented
+  /sub/{token}/{slug}.sgmodule:
+    get:
+      summary: Download active compiled Surge module for token-bound subscription (planned M3)
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Compiled UTF-8 Surge module with strong ETag
+        '304':
+          description: Not modified
+components:
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string

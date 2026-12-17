@@ -1,0 +1,6 @@
+#!name=B
+#!arguments=policy:DIRECT
+[Rule]
+DOMAIN,b.example.com,{{{policy}}}
+[MITM]
+hostname = %APPEND% b.example.com

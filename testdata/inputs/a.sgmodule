@@ -1,0 +1,7 @@
+#!name=A
+#!arguments=policy:DIRECT
+#!arguments-desc=域名处理策略
+[Rule]
+DOMAIN,a.example.com,{{{policy}}}
+[MITM]
+hostname = %APPEND% a.example.com

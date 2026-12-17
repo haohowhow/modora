@@ -1,0 +1,37 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+
+# Local data, SQLite databases & backups
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backups/
+
+# Real subscriptions / local scratch
+*.local.sgmodule
+
+# Build artifacts
+bin/
+dist/
+internal/webui/dist/
+coverage.out
+
+# Frontend
+web/node_modules/
+web/dist/
+web/.vite/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

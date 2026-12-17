@@ -1,0 +1,79 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Build metadata injected via -ldflags at build time.
+var (
+	Version   = "dev"
+	Commit    = "unknown"
+	BuildTime = "unknown"
+)
+
+// BuildInfo exposes immutable build metadata for health/meta endpoints.
+type BuildInfo struct {
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	BuildTime string `json:"build_time"`
+}
+
+// CurrentBuildInfo returns the build metadata compiled into this binary.
+func CurrentBuildInfo() BuildInfo {
+	return BuildInfo{
+		Version:   Version,
+		Commit:    Commit,
+		BuildTime: BuildTime,
+	}
+}
+
+// Config holds runtime settings loaded from MODORA_* environment variables.
+type Config struct {
+	Listen         string
+	DBPath         string
+	PublicURL      string
+	KeyFile        string
+	CheckInterval  time.Duration
+	RetainReleases int
+}
+
+// Load reads runtime configuration from environment variables with safe development defaults.
+func Load() (Config, error) {
+	cfg := Config{
+		Listen:         envOrDefault("MODORA_LISTEN", "127.0.0.1:8765"),
+		DBPath:         envOrDefault("MODORA_DB", "data/modora.db"),
+		PublicURL:      strings.TrimRight(os.Getenv("MODORA_PUBLIC_URL"), "/"),
+		KeyFile:        strings.TrimSpace(os.Getenv("MODORA_KEY_FILE")),
+		CheckInterval:  6 * time.Hour,
+		RetainReleases: 30,
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("MODORA_CHECK_INTERVAL")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("invalid MODORA_CHECK_INTERVAL %q: must be a positive duration", raw)
+		}
+		cfg.CheckInterval = d
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("MODORA_RETAIN_RELEASES")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			return Config{}, fmt.Errorf("invalid MODORA_RETAIN_RELEASES %q: must be >= 1", raw)
+		}
+		cfg.RetainReleases = n
+	}
+
+	return cfg, nil
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}

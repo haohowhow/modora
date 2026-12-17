@@ -1,0 +1,8 @@
+#!name=Modora Daily
+
+[Rule]
+DOMAIN,a.example.com,REJECT
+DOMAIN,b.example.com,DIRECT
+
+[MITM]
+hostname = %APPEND% a.example.com, b.example.com
