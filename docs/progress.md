@@ -26,6 +26,15 @@
   - iPhone Surge real-device verification (scheduled for M5).
   - `go test -race ./...` (no local C compiler; CI runs it).
 
+## Interactive Frontend Prototype (Pre-M4 UI Shell)
+
+- **Scope & Architecture (`web/src/`)**:
+  - Built a fully clickable Vue 3 + TypeScript + Naive UI management console prototype (`OverviewView`, `ModulesView`, `ModuleDetailView`, `SubscriptionsView` with `Members`/`Publish`/`Releases` tabs, `SystemView`, and `LoginView` preview) with responsive desktop/mobile layouts and Light/Dark themes.
+  - Added a decoupled `ModoraApi` service layer (`web/src/api/service.ts`) backed by a stateful `localStorage`-persisted `MockService` (`web/src/api/mockService.ts`), a live `/api/v1/meta` probe (`web/src/api/client.ts`), and a typed `HttpService` REST adapter stub (`web/src/api/httpService.ts`) ready for M2/M3 backend wiring (`VITE_API_MODE=http`).
+  - Implemented deterministic client-side `.sgmodule` preview compilation, single-pass `{{{arg}}}` rendering, unified diff, and source-line diagnostics (`web/src/api/previewCompiler.ts`) matching `testdata/golden/daily.sgmodule` byte-for-byte.
+- **Unverified / Remaining Backend Work**:
+  - Backend M1 (`internal/surge` Go compiler), M2 (persistent sources/fetcher), M3 (auth, REST endpoints, release & `/sub` delivery), and M4 real-API integration remain to be implemented.
+
 ## Next Milestone: M1 — Offline Surge Compiler
 
 - Implement parser, `#!arguments` substitution, section merger, diagnostics, and deterministic serializer in `internal/surge`.

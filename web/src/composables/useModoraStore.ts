@@ -1,0 +1,329 @@
+import { computed, ref } from 'vue'
+import { apiService, compileSubscriptionPreview } from '../api'
+import type {
+  CreateApiTokenRequest,
+  CreateSubscriptionRequest,
+  ImportTextRequest,
+  PatchModuleArgumentsRequest,
+  PublishReleaseRequest,
+} from '../api'
+import type {
+  ApiTokenRecord,
+  AuditEventRecord,
+  AutoPublishPolicy,
+  MetaStatus,
+  ModuleInstance,
+  ReleaseRecord,
+  Subscription,
+  SubscriptionMember,
+  SubscriptionPreview,
+} from '../types/domain'
+
+const THEME_STORAGE_KEY = 'modora_theme_mode'
+
+const initialized = ref(false)
+const loading = ref(false)
+const authenticated = ref(true)
+const isDark = ref(
+  typeof window !== 'undefined' && window.localStorage?.getItem(THEME_STORAGE_KEY) === 'dark',
+)
+
+const metaStatus = ref<MetaStatus>({
+  backendOnline: false,
+  mode: apiService.mode,
+  meta: {
+    name: 'Modora',
+    version: '0.1.0-prototype',
+    commit: 'mock-ui',
+    build_time: '-',
+    schema_version: '0001_init.sql',
+    webui_embedded: false,
+  },
+})
+
+const modules = ref<ModuleInstance[]>([])
+const subscriptions = ref<Subscription[]>([])
+const releasesBySub = ref<Record<string, ReleaseRecord[]>>({})
+const policyAllowlist = ref<string[]>([])
+const apiTokens = ref<ApiTokenRecord[]>([])
+const auditEvents = ref<AuditEventRecord[]>([])
+
+export function useModoraStore() {
+  const modulesById = computed(() => new Map(modules.value.map((m) => [m.id, m])))
+
+  const referencingSubscriptions = (instanceId: string): Subscription[] =>
+    subscriptions.value.filter((sub) => sub.members.some((m) => m.instanceId === instanceId))
+
+  const sharedSourceCount = (sourceId: string): number =>
+    modules.value.filter((m) => m.sourceId === sourceId).length
+
+  const pendingDraftCount = computed(
+    () => subscriptions.value.filter((s) => s.hasPendingDraft).length,
+  )
+
+  const pendingUpdateCount = computed(
+    () => modules.value.filter((m) => Boolean(m.candidateUpdate)).length,
+  )
+
+  const blockingDiagnosticCount = computed(() => {
+    let count = 0
+    for (const sub of subscriptions.value) {
+      const releases = releasesBySub.value[sub.id] ?? []
+      const activeRel = releases.find((r) => r.id === sub.activeReleaseId) ?? null
+      const preview = compileSubscriptionPreview({
+        subscription: sub,
+        modulesById: modulesById.value,
+        activeRelease: activeRel,
+        policyAllowlist: policyAllowlist.value,
+      })
+      count += preview.diagnostics.filter((d) => d.severity === 'error').length
+    }
+    return count
+  })
+
+  function toggleTheme(): void {
+    isDark.value = !isDark.value
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(THEME_STORAGE_KEY, isDark.value ? 'dark' : 'light')
+    }
+  }
+
+  async function refreshMeta(): Promise<MetaStatus> {
+    const status = await apiService.getMetaStatus()
+    metaStatus.value = status
+    return status
+  }
+
+  async function refreshAll(): Promise<void> {
+    loading.value = true
+    try {
+      const [sessionRes, mods, subs, policies, tokens, audits] = await Promise.all([
+        apiService.getSession(),
+        apiService.listModules(),
+        apiService.listSubscriptions(),
+        apiService.getPolicyAllowlist(),
+        apiService.listApiTokens(),
+        apiService.listAuditEvents(),
+      ])
+      authenticated.value = sessionRes.authenticated
+      modules.value = mods
+      subscriptions.value = subs
+      policyAllowlist.value = policies
+      apiTokens.value = tokens
+      auditEvents.value = audits
+
+      const relEntries = await Promise.all(
+        subs.map(async (sub) => [sub.id, await apiService.listReleases(sub.id)] as const),
+      )
+      releasesBySub.value = Object.fromEntries(relEntries)
+      initialized.value = true
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function bootstrap(): Promise<void> {
+    if (initialized.value) return
+    await Promise.all([refreshAll(), refreshMeta()])
+  }
+
+  async function login(password: string): Promise<void> {
+    const res = await apiService.login(password)
+    authenticated.value = res.authenticated
+    await refreshAll()
+  }
+
+  async function logout(): Promise<void> {
+    await apiService.logout()
+    authenticated.value = false
+    auditEvents.value = await apiService.listAuditEvents()
+  }
+
+  async function importModulesFromUrls(urls: string[]) {
+    const results = await apiService.importModulesFromUrls(urls)
+    await refreshAll()
+    return results
+  }
+
+  async function importModuleFromText(req: ImportTextRequest) {
+    const created = await apiService.importModuleFromText(req)
+    await refreshAll()
+    return created
+  }
+
+  async function updateModule(id: string, patch: { alias?: string; enabled?: boolean }) {
+    const updated = await apiService.updateModule(id, patch)
+    await refreshAll()
+    return updated
+  }
+
+  async function archiveModule(id: string) {
+    await apiService.archiveModule(id)
+    await refreshAll()
+  }
+
+  async function duplicateInstance(sourceModuleId: string, alias: string) {
+    const created = await apiService.duplicateInstance(sourceModuleId, alias)
+    await refreshAll()
+    return created
+  }
+
+  async function checkModuleUpdates(id: string) {
+    const updated = await apiService.checkModuleUpdates(id)
+    await refreshAll()
+    return updated
+  }
+
+  async function checkAllUpdates() {
+    const res = await apiService.checkAllUpdates()
+    await refreshAll()
+    return res
+  }
+
+  async function acceptModuleCandidate(id: string) {
+    const updated = await apiService.acceptModuleCandidate(id)
+    await refreshAll()
+    return updated
+  }
+
+  async function dismissModuleCandidate(id: string) {
+    const updated = await apiService.dismissModuleCandidate(id)
+    await refreshAll()
+    return updated
+  }
+
+  async function patchModuleArguments(id: string, req: PatchModuleArgumentsRequest) {
+    const res = await apiService.patchModuleArguments(id, req)
+    await refreshAll()
+    return res
+  }
+
+  async function createSubscription(req: CreateSubscriptionRequest) {
+    const res = await apiService.createSubscription(req)
+    await refreshAll()
+    return res
+  }
+
+  async function updateSubscription(
+    id: string,
+    patch: {
+      name?: string
+      platform?: 'ios' | 'macos'
+      coreVersion?: string
+      autoPublishPolicy?: AutoPublishPolicy
+    },
+  ) {
+    const res = await apiService.updateSubscription(id, patch)
+    await refreshAll()
+    return res
+  }
+
+  async function rotateSubscriptionToken(id: string) {
+    const res = await apiService.rotateSubscriptionToken(id)
+    await refreshAll()
+    return res
+  }
+
+  async function updateSubscriptionMembers(
+    id: string,
+    members: SubscriptionMember[],
+    ifMatchRevision: number,
+  ) {
+    const res = await apiService.updateSubscriptionMembers(id, members, ifMatchRevision)
+    await refreshAll()
+    return res
+  }
+
+  async function createPreview(subscriptionId: string): Promise<SubscriptionPreview> {
+    return apiService.createPreview(subscriptionId)
+  }
+
+  async function publishRelease(subscriptionId: string, req: PublishReleaseRequest) {
+    const res = await apiService.publishRelease(subscriptionId, req)
+    await refreshAll()
+    return res
+  }
+
+  async function togglePinRelease(subscriptionId: string, releaseId: string) {
+    const res = await apiService.togglePinRelease(subscriptionId, releaseId)
+    await refreshAll()
+    return res
+  }
+
+  async function rollbackSubscription(subscriptionId: string, releaseId: string) {
+    const res = await apiService.rollbackSubscription(subscriptionId, releaseId)
+    await refreshAll()
+    return res
+  }
+
+  async function updatePolicyAllowlist(policies: string[]) {
+    const res = await apiService.updatePolicyAllowlist(policies)
+    await refreshAll()
+    return res
+  }
+
+  async function createApiToken(req: CreateApiTokenRequest) {
+    const res = await apiService.createApiToken(req)
+    await refreshAll()
+    return res
+  }
+
+  async function revokeApiToken(id: string) {
+    const res = await apiService.revokeApiToken(id)
+    await refreshAll()
+    return res
+  }
+
+  async function resetDemoData() {
+    await apiService.resetDemoData()
+    await refreshAll()
+  }
+
+  return {
+    initialized,
+    loading,
+    authenticated,
+    isDark,
+    metaStatus,
+    modules,
+    modulesById,
+    subscriptions,
+    releasesBySub,
+    policyAllowlist,
+    apiTokens,
+    auditEvents,
+    pendingDraftCount,
+    pendingUpdateCount,
+    blockingDiagnosticCount,
+    referencingSubscriptions,
+    sharedSourceCount,
+    toggleTheme,
+    refreshMeta,
+    refreshAll,
+    bootstrap,
+    login,
+    logout,
+    importModulesFromUrls,
+    importModuleFromText,
+    updateModule,
+    archiveModule,
+    duplicateInstance,
+    checkModuleUpdates,
+    checkAllUpdates,
+    acceptModuleCandidate,
+    dismissModuleCandidate,
+    patchModuleArguments,
+    createSubscription,
+    updateSubscription,
+    rotateSubscriptionToken,
+    updateSubscriptionMembers,
+    createPreview,
+    publishRelease,
+    togglePinRelease,
+    rollbackSubscription,
+    updatePolicyAllowlist,
+    createApiToken,
+    revokeApiToken,
+    resetDemoData,
+  }
+}

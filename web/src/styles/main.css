@@ -1,0 +1,176 @@
+:root {
+  --modora-bg-canvas: #f8fafc;
+  --modora-bg-surface: #ffffff;
+  --modora-bg-subtle: #f1f5f9;
+  --modora-border: #e2e8f0;
+  --modora-border-strong: #cbd5e1;
+  --modora-text: #0f172a;
+  --modora-text-muted: #475569;
+  --modora-text-subtle: #64748b;
+  --modora-accent: #2563eb;
+  --modora-accent-soft: rgba(37, 99, 235, 0.1);
+  --modora-diff-add-bg: rgba(16, 185, 129, 0.12);
+  --modora-diff-add-text: #047857;
+  --modora-diff-del-bg: rgba(244, 63, 94, 0.12);
+  --modora-diff-del-text: #be123c;
+  --modora-highlight-bg: rgba(245, 158, 11, 0.18);
+  --modora-highlight-border: #f59e0b;
+  --modora-code-bg: #f8fafc;
+  --modora-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --modora-font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.modora-dark {
+  --modora-bg-canvas: #0b0f17;
+  --modora-bg-surface: #111827;
+  --modora-bg-subtle: #1e293b;
+  --modora-border: #1f2937;
+  --modora-border-strong: #334155;
+  --modora-text: #f1f5f9;
+  --modora-text-muted: #94a3b8;
+  --modora-text-subtle: #64748b;
+  --modora-accent: #3b82f6;
+  --modora-accent-soft: rgba(59, 130, 246, 0.16);
+  --modora-diff-add-bg: rgba(16, 185, 129, 0.18);
+  --modora-diff-add-text: #6ee7b7;
+  --modora-diff-del-bg: rgba(244, 63, 94, 0.18);
+  --modora-diff-del-text: #fda4af;
+  --modora-highlight-bg: rgba(245, 158, 11, 0.22);
+  --modora-highlight-border: #fbbf24;
+  --modora-code-bg: #0f172a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  font-family: var(--modora-font-sans);
+  background-color: var(--modora-bg-canvas);
+  color: var(--modora-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono {
+  font-family: var(--modora-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.modora-surface-card {
+  background: var(--modora-bg-surface);
+  border: 1px solid var(--modora-border);
+  border-radius: 10px;
+}
+
+.modora-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1024px) {
+  .modora-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .modora-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.modora-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 960px) {
+  .modora-two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.modora-kpi-card {
+  background: var(--modora-bg-surface);
+  border: 1px solid var(--modora-border);
+  border-radius: 10px;
+  padding: 16px 18px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+
+.modora-kpi-card:hover {
+  border-color: var(--modora-accent);
+  transform: translateY(-1px);
+}
+
+.modora-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--modora-text-muted);
+  font-size: 14px;
+  font-weight: 500;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  border: 1px solid transparent;
+}
+
+.modora-nav-item:hover {
+  background: var(--modora-bg-subtle);
+  color: var(--modora-text);
+}
+
+.modora-nav-item.active {
+  background: var(--modora-accent-soft);
+  color: var(--modora-accent);
+  border-color: rgba(37, 99, 235, 0.22);
+  font-weight: 600;
+}
+
+.modora-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--modora-bg-surface);
+  border: 1px solid var(--modora-border);
+  border-radius: 10px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.modora-member-row.is-dragging {
+  opacity: 0.55;
+  border-style: dashed;
+}
+
+.modora-member-row.is-drag-over {
+  border-color: var(--modora-accent);
+  background: var(--modora-accent-soft);
+}
+
+@keyframes modoraHighlightPulse {
+  0% {
+    background-color: rgba(245, 158, 11, 0.42);
+  }
+  100% {
+    background-color: var(--modora-highlight-bg);
+  }
+}
+
+.modora-code-line-highlighted {
+  background-color: var(--modora-highlight-bg);
+  box-shadow: inset 3px 0 0 var(--modora-highlight-border);
+  animation: modoraHighlightPulse 1.2s ease-out;
+}

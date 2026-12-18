@@ -7,6 +7,28 @@ export interface BackendMeta {
   webui_embedded: boolean
 }
 
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly requestId?: string
+  readonly details?: Record<string, unknown>
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    requestId?: string,
+    details?: Record<string, unknown>,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.requestId = requestId
+    this.details = details
+  }
+}
+
 export async function fetchBackendMeta(fetcher: typeof fetch = fetch): Promise<BackendMeta> {
   const res = await fetcher('/api/v1/meta', {
     headers: {
