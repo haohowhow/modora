@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSpace, NText, useMessage } from 'naive-ui'
+import { ApiError } from '../api'
 import AppIcons from './AppIcons.vue'
 import { useModoraStore } from '../composables/useModoraStore'
 import { navigateTo } from '../composables/useRouter'
@@ -8,17 +9,27 @@ import { navigateTo } from '../composables/useRouter'
 const store = useModoraStore()
 const message = useMessage()
 
-const password = ref('modora-demo')
+const isMockMode = computed(() => store.metaStatus.value.mode === 'mock')
+const password = ref(store.metaStatus.value.mode === 'mock' ? 'modora-demo' : '')
 const loading = ref(false)
+const loginHint = ref<string | null>(null)
 
 async function handleLogin() {
   loading.value = true
+  loginHint.value = null
   try {
     await store.login(password.value)
     message.success('欢迎回来')
     navigateTo('/overview')
   } catch (err) {
-    message.error(err instanceof Error ? err.message : String(err))
+    if (err instanceof ApiError && err.status === 429) {
+      loginHint.value = '登录失败次数过多，已暂时限流，请稍后再试。'
+    } else if (err instanceof ApiError && err.code === 'ADMIN_NOT_INITIALIZED') {
+      loginHint.value = '尚未初始化管理员密码，请在服务器执行 modora admin init 后重试。'
+    } else {
+      loginHint.value = err instanceof Error ? err.message : String(err)
+    }
+    message.error(loginHint.value)
   } finally {
     loading.value = false
   }
@@ -59,8 +70,14 @@ async function handleLogin() {
           </div>
         </NSpace>
 
-        <NAlert type="info" :show-icon="false">
+        <NAlert v-if="isMockMode" type="info" :show-icon="false">
           当前为体验模式，直接点击下方按钮或输入任意密码即可进入。
+        </NAlert>
+        <NAlert v-else-if="!store.metaStatus.value.backendOnline" type="warning" :show-icon="false">
+          暂未检测到后端服务，请确认 Go 服务已启动后再登录。
+        </NAlert>
+        <NAlert v-if="loginHint" type="error" :show-icon="false">
+          {{ loginHint }}
         </NAlert>
 
         <NForm label-placement="top" :show-feedback="false" @submit.prevent="handleLogin">
@@ -69,7 +86,7 @@ async function handleLogin() {
               v-model:value="password"
               type="password"
               show-password-on="click"
-              placeholder="输入任意密码即可进入"
+              :placeholder="isMockMode ? '输入任意密码即可进入' : '请输入管理员密码'"
               @keyup.enter="handleLogin"
             />
           </NFormItem>

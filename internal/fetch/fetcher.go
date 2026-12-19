@@ -1,11 +1,19 @@
 // Package fetch implements SSRF-protected HTTPS module fetching, conditional
-// caching (ETag/Last-Modified), size limits, and concurrency bounds.
+// caching (ETag/Last-Modified), size limits, and bounded concurrency.
 package fetch
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -15,8 +23,13 @@ const (
 	DefaultConcurrency  = 5
 )
 
-// ErrNotImplemented is returned until M2 implements guarded upstream fetching.
-var ErrNotImplemented = errors.New("upstream fetcher not yet implemented (scheduled for M2)")
+// Error is a structured fetch error with a stable code.
+type Error struct {
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
 // Request describes a conditional fetch for an upstream module source.
 type Request struct {
@@ -39,11 +52,15 @@ type Fetcher interface {
 	Fetch(ctx context.Context, req Request) (Response, error)
 }
 
-// Client is the placeholder implementation wired during M0.
+// Client implements Fetcher with SSRF protections.
 type Client struct {
 	Timeout      time.Duration
 	MaxBytes     int64
 	MaxRedirects int
+
+	// transport and lookupIP are only injectable by tests in this package.
+	transport http.RoundTripper
+	lookupIP  func(ctx context.Context, host string) ([]net.IPAddr, error)
 }
 
 // NewClient constructs a Client with safe defaults per Section 7 of DEVELOPMENT.md.
@@ -55,7 +72,298 @@ func NewClient() *Client {
 	}
 }
 
-// Fetch implements Fetcher.
-func (c *Client) Fetch(_ context.Context, _ Request) (Response, error) {
-	return Response{}, ErrNotImplemented
+// Fetch downloads a module over HTTPS after validating URL, redirects, DNS
+// resolution, response status, content type, size, and UTF-8 encoding.
+func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
+	if err := ValidateURL(req.URL); err != nil {
+		return Response{}, err
+	}
+	timeout := c.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	maxBytes := c.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBytes
+	}
+	maxRedirects := c.MaxRedirects
+	if maxRedirects <= 0 {
+		maxRedirects = DefaultMaxRedirects
+	}
+
+	httpReq, err := http.NewRequestWithContext(runCtx, http.MethodGet, req.URL, nil)
+	if err != nil {
+		return Response{}, &Error{Code: "INVALID_URL", Message: err.Error()}
+	}
+	httpReq.Header.Set("User-Agent", "Modora/0.1")
+	httpReq.Header.Set("Accept", "text/plain, */*;q=0.1")
+	if req.ETag != "" {
+		httpReq.Header.Set("If-None-Match", req.ETag)
+	}
+	if req.LastModified != "" {
+		httpReq.Header.Set("If-Modified-Since", req.LastModified)
+	}
+
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: c.buildTransport(),
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return &Error{Code: "TOO_MANY_REDIRECTS", Message: "too many redirects"}
+			}
+			if err := ValidateURL(next.URL.String()); err != nil {
+				return err
+			}
+			next.Header.Del("Authorization")
+			next.Header.Del("Cookie")
+			next.Header.Del("Proxy-Authorization")
+			if len(via) > 0 && !strings.EqualFold(next.URL.Host, via[len(via)-1].URL.Host) {
+				next.Header.Del("If-None-Match")
+				next.Header.Del("If-Modified-Since")
+			}
+			return nil
+		},
+	}
+
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		if ctx.Err() != nil || runCtx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
+			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: err.Error()}
+		}
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: err.Error()}
+		}
+		var fetchErr *Error
+		if AsError(err, &fetchErr) {
+			return Response{}, fetchErr
+		}
+		return Response{}, &Error{Code: "UPSTREAM_UNAVAILABLE", Message: err.Error()}
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotModified {
+		if req.ETag == "" && req.LastModified == "" {
+			return Response{}, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "unexpected HTTP 304 without conditional request headers"}
+		}
+		return Response{
+			NotModified:  true,
+			StatusCode:   resp.StatusCode,
+			ETag:         resp.Header.Get("ETag"),
+			LastModified: resp.Header.Get("Last-Modified"),
+		}, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return Response{}, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode)}
+	}
+
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if mediaType == "text/html" || mediaType == "application/xhtml+xml" {
+		return Response{}, &Error{Code: "INVALID_CONTENT_TYPE", Message: "upstream returned an HTML page"}
+	}
+
+	limited := io.LimitReader(resp.Body, maxBytes+1)
+	body, err := io.ReadAll(limited)
+	if err != nil {
+		return Response{}, &Error{Code: "UPSTREAM_UNAVAILABLE", Message: err.Error()}
+	}
+	if int64(len(body)) > maxBytes {
+		return Response{}, &Error{Code: "RESPONSE_TOO_LARGE", Message: fmt.Sprintf("upstream response exceeds %d bytes", maxBytes)}
+	}
+	if len(body) == 0 {
+		return Response{}, &Error{Code: "EMPTY_RESPONSE", Message: "upstream returned an empty body"}
+	}
+	if !utf8.Valid(body) {
+		return Response{}, &Error{Code: "INVALID_ENCODING", Message: "upstream body is not valid UTF-8"}
+	}
+	lowerTrimmed := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(string(body), "\uFEFF")))
+	if strings.HasPrefix(lowerTrimmed, "<!doctype html") || strings.HasPrefix(lowerTrimmed, "<html") {
+		return Response{}, &Error{Code: "INVALID_CONTENT_TYPE", Message: "upstream returned an HTML page"}
+	}
+	return Response{
+		StatusCode:   resp.StatusCode,
+		Body:         body,
+		ETag:         resp.Header.Get("ETag"),
+		LastModified: resp.Header.Get("Last-Modified"),
+	}, nil
+}
+
+// AsError unwraps a fetch error from an error chain.
+func AsError(err error, target **Error) bool {
+	for err != nil {
+		if fe, ok := err.(*Error); ok {
+			*target = fe
+			return true
+		}
+		type unwrapper interface{ Unwrap() error }
+		u, ok := err.(unwrapper)
+		if !ok {
+			return false
+		}
+		err = u.Unwrap()
+	}
+	return false
+}
+
+func (c *Client) buildTransport() http.RoundTripper {
+	if c.transport != nil {
+		return c.transport
+	}
+	return newSafeTransport(false, c.lookupIP)
+}
+
+// NewSafeTransport constructs an http.Transport with SSRF defenses: no proxy,
+// public-IP-only DNS validation, and IP-pinned dialing preserving TLS SNI.
+// When allowCustomHTTPSPort is false, only port 443 is permitted.
+func NewSafeTransport(allowCustomHTTPSPort bool) *http.Transport {
+	return newSafeTransport(allowCustomHTTPSPort, nil)
+}
+
+func newSafeTransport(allowCustomHTTPSPort bool, lookupFn func(ctx context.Context, host string) ([]net.IPAddr, error)) *http.Transport {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	return &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, &Error{Code: "INVALID_URL", Message: "invalid dial address"}
+			}
+			if !allowCustomHTTPSPort && port != "443" {
+				return nil, &Error{Code: "SSRF_BLOCKED", Message: "only HTTPS port 443 is allowed"}
+			}
+			ips, err := resolvePublicIPsWith(ctx, host, lookupFn)
+			if err != nil {
+				return nil, err
+			}
+			var lastErr error
+			for _, ip := range ips {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			if lastErr == nil {
+				lastErr = fmt.Errorf("no public IP resolved for %s", host)
+			}
+			return nil, lastErr
+		},
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          10,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+	}
+}
+
+// ValidateURL enforces HTTPS, no userinfo, and port 443 only.
+func ValidateURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return &Error{Code: "INVALID_URL", Message: "invalid URL"}
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return &Error{Code: "HTTPS_REQUIRED", Message: "only https:// URLs are supported"}
+	}
+	if u.User != nil {
+		return &Error{Code: "INVALID_URL", Message: "URL userinfo is not allowed"}
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return &Error{Code: "SSRF_BLOCKED", Message: "only default HTTPS port 443 is allowed"}
+	}
+	host := u.Hostname()
+	if host == "" {
+		return &Error{Code: "INVALID_URL", Message: "URL host is required"}
+	}
+	if ip := net.ParseIP(host); ip != nil && IsBlockedIP(ip) {
+		return &Error{Code: "SSRF_BLOCKED", Message: "local, private, or non-public address is blocked"}
+	}
+	return nil
+}
+
+func (c *Client) resolvePublicIPs(ctx context.Context, host string) ([]net.IP, error) {
+	return resolvePublicIPsWith(ctx, host, c.lookupIP)
+}
+
+func resolvePublicIPsWith(ctx context.Context, host string, lookup func(ctx context.Context, host string) ([]net.IPAddr, error)) ([]net.IP, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		if IsBlockedIP(ip) {
+			return nil, &Error{Code: "SSRF_BLOCKED", Message: "local, private, or non-public address is blocked"}
+		}
+		return []net.IP{ip}, nil
+	}
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupIPAddr
+	}
+	addrList, err := lookup(ctx, host)
+	if err != nil {
+		return nil, &Error{Code: "UPSTREAM_UNAVAILABLE", Message: "DNS lookup failed: " + err.Error()}
+	}
+	if len(addrList) == 0 {
+		return nil, &Error{Code: "UPSTREAM_UNAVAILABLE", Message: "DNS lookup returned no addresses"}
+	}
+	ips := make([]net.IP, 0, len(addrList))
+	for _, addr := range addrList {
+		if IsBlockedIP(addr.IP) {
+			return nil, &Error{Code: "SSRF_BLOCKED", Message: "local, private, or non-public address is blocked"}
+		}
+		ips = append(ips, addr.IP)
+	}
+	return ips, nil
+}
+
+// IsBlockedIP reports whether an IP is loopback, private, link-local,
+// multicast, unspecified, documentation, CGNAT, or otherwise non-public.
+func IsBlockedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() || ip.IsInterfaceLocalMulticast() || !ip.IsGlobalUnicast() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		a, b := int(v4[0]), int(v4[1])
+		switch {
+		case a == 0, a == 10, a == 127:
+			return true
+		case a == 100 && b >= 64 && b <= 127: // CGNAT 100.64/10
+			return true
+		case a == 169 && b == 254:
+			return true
+		case a == 172 && b >= 16 && b <= 31:
+			return true
+		case a == 192 && b == 0 && v4[2] == 0: // 192.0.0.0/24
+			return true
+		case a == 192 && b == 0 && v4[2] == 2: // TEST-NET-1
+			return true
+		case a == 192 && b == 168:
+			return true
+		case a == 198 && (b == 18 || b == 19): // benchmarking
+			return true
+		case a == 198 && b == 51 && v4[2] == 100: // TEST-NET-2
+			return true
+		case a == 203 && b == 0 && v4[2] == 113: // TEST-NET-3
+			return true
+		case a >= 224: // multicast and reserved
+			return true
+		}
+		return false
+	}
+	// IPv6 ranges not always covered by IsPrivate/IsLinkLocal.
+	first := ip[0]
+	if first == 0xfc || first == 0xfd || first == 0xfe || first == 0xff {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() {
+		return true
+	}
+	return false
 }

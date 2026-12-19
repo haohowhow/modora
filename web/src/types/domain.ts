@@ -1,7 +1,7 @@
 export type SourceKind = 'url' | 'text' | 'file'
 export type AutoPublishPolicy = 'manual' | 'safe' | 'paused'
 export type ApiTokenScope = 'read' | 'write_draft' | 'publish' | 'rollback'
-export type DiagnosticSeverity = 'error' | 'warning'
+export type DiagnosticSeverity = 'error' | 'warning' | 'info'
 
 export interface ArgumentDef {
   name: string
@@ -66,11 +66,30 @@ export interface SubscriptionMember {
   overrides: Record<string, string>
 }
 
+export interface OverrideRule {
+  id: string
+  enabled: boolean
+  section: string
+  action: 'append' | 'remove' | 'replace'
+  matchType?: 'exact' | 'contains' | 'regex'
+  match?: string
+  value?: string
+  comment?: string
+}
+
+export interface OverrideHit {
+  overrideId: string
+  comment?: string
+  section: string
+  action: string
+  hits: number
+}
+
 export interface Subscription {
   id: string
   slug: string
   name: string
-  platform: 'ios' | 'macos'
+  platform: 'ios' | 'macos' | 'tvos'
   coreVersion: string
   draftRevision: number
   activeReleaseId: string | null
@@ -78,10 +97,13 @@ export interface Subscription {
   tokenMask: string
   downloadUrlPreview: string
   members: SubscriptionMember[]
+  overrides?: OverrideRule[]
   lastUpstreamCheckAt: string
   lastPublishedAt: string | null
   lastDownloadedAt: string | null
   hasPendingDraft: boolean
+  manualDraft?: boolean
+  blockingErrorCount?: number
   createdAt: string
   updatedAt: string
 }
@@ -103,6 +125,8 @@ export type RiskCode =
   | 'NEW_SCRIPT'
   | 'NEW_CRON'
   | 'EXPAND_MITM'
+  | 'DISABLE_CERT_VERIFY'
+  | 'PARAM_MIGRATION'
   | 'EMPTY_MODULE'
   | 'SENSITIVE_ARG_IN_ARTIFACT'
 
@@ -148,6 +172,7 @@ export interface SubscriptionPreview {
   changeSummary: PreviewChangeSummary
   diagnostics: DiagnosticItem[]
   risks: RiskItem[]
+  overrideHits?: OverrideHit[]
   unchangedFromActive: boolean
   blocked: boolean
   expiresAt: string
@@ -221,5 +246,102 @@ export interface MetaStatus {
     schema_version: string
     webui_embedded: boolean
   }
+  error?: string
+}
+
+export interface ReadyzStatus {
+  status: string
+  checks: {
+    database?: string
+    migrations?: string
+    key?: {
+      configured?: boolean
+      valid?: boolean
+      error?: string
+    }
+  }
+}
+
+export interface UnattendedRun {
+  id: string
+  trigger: 'schedule' | 'manual'
+  status: 'running' | 'completed' | 'failed'
+  started_at: string
+  finished_at: string | null
+  published_count: number
+  paused_count: number
+  skipped_count: number
+  failed_count: number
+  noop_count: number
+  summary: Record<string, unknown>
+  error_message?: string
+}
+
+export interface UnattendedDecision {
+  id?: number
+  run_id?: string
+  target_type: string
+  target_id: string
+  target_label: string
+  outcome: 'published' | 'paused' | 'skipped' | 'failed' | 'noop'
+  reason_code: string
+  risk_flags: string[]
+  detail?: Record<string, unknown>
+  created_at: string
+}
+
+export interface UnattendedStatus {
+  enabled: boolean
+  interval_seconds: number
+  running: boolean
+  updated_by: string
+  updated_at: string
+  last_run: UnattendedRun | null
+}
+
+export interface UnattendedRunDetail {
+  run: UnattendedRun
+  decisions: UnattendedDecision[]
+}
+
+export interface ScriptLockRecord {
+  id: string
+  subscriptionId: string
+  scriptName: string
+  originalUrl: string
+  snapshotId: string
+  sha256: string
+  pinnedUrl: string
+  sizeBytes: number
+  lockedBy: string
+  lockedAt: string
+}
+
+export interface SubscriptionScriptView {
+  scriptName: string
+  originalUrl: string
+  instanceId: string
+  instanceAlias: string
+  locked: boolean
+  lockId?: string
+  sha256?: string
+  pinnedUrl?: string
+  sizeBytes?: number
+  lockedAt?: string
+}
+
+export interface NotificationConfig {
+  enabled: boolean
+  barkUrl: string
+  barkConfigured: boolean
+  webhookUrl: string
+  webhookConfigured: boolean
+  events: string[]
+}
+
+export interface NotificationChannelResult {
+  channel: string
+  success: boolean
+  status?: number
   error?: string
 }

@@ -110,4 +110,34 @@ describe('mockService', () => {
     expect(rotated.oneTimeDownloadUrl).toContain('/daily.sgmodule')
     expect(rotated.subscription.tokenMask).toContain('••••')
   })
+
+  it('supports mock unattended mode, overrides, script locks, and notifications', async () => {
+    const api = createMockService({ persist: false })
+    await expect(api.triggerUnattendedRun()).rejects.toMatchObject({ status: 409 })
+    expect((await api.setUnattendedEnabled(true)).enabled).toBe(true)
+    expect((await api.triggerUnattendedRun()).status).toBe('completed')
+
+    const sub = await api.getSubscription('sub_daily')
+    const updated = await api.updateSubscriptionOverrides(
+      sub.id,
+      [{ id: 'ov1', enabled: true, section: 'Rule', action: 'append', value: 'DOMAIN,ov.com,DIRECT' }],
+      sub.draftRevision,
+    )
+    expect(updated.overrides).toHaveLength(1)
+
+    const lock = await api.lockSubscriptionScript(sub.id, {
+      scriptName: 'demo',
+      originalUrl: 'https://cdn.example.com/demo.js',
+    })
+    expect(Array.isArray(lock)).toBe(false)
+    expect((await api.listSubscriptionScripts(sub.id))).toHaveLength(1)
+
+    const notif = await api.updateNotificationConfig({
+      enabled: true,
+      barkUrl: 'https://api.day.app/demo-key',
+      events: ['publish'],
+    })
+    expect(notif.barkConfigured).toBe(true)
+    expect((await api.testNotification())[0].success).toBe(true)
+  })
 })

@@ -14,5 +14,7 @@ bin/
 *.local.sgmodule
 web/node_modules/
 web/dist/
+web/test-results/
+web/playwright-report/
 internal/webui/dist/
 .DS_Store

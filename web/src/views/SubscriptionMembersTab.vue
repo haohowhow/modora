@@ -416,20 +416,41 @@ async function saveMembers() {
             class="modora-surface-card"
             style="padding: 12px"
           >
-            <NSpace align="center" justify="space-between" style="margin-bottom: 8px">
+            <NSpace align="center" justify="space-between" style="margin-bottom: 6px">
               <span class="mono" style="font-weight: 700">{{ def.name }}</span>
               <NSwitch v-model:value="overrideEnabled[def.name]" size="small">
                 <template #checked>单独设置</template>
                 <template #unchecked>用默认</template>
               </NSwitch>
             </NSpace>
-            <NInput
-              v-model:value="overrideInputs[def.name]"
-              size="small"
-              class="mono"
-              :disabled="!overrideEnabled[def.name]"
-              placeholder="输入当前订阅专用的参数值"
-            />
+            <NText depth="3" style="font-size: 11.5px; display: block; margin-bottom: 6px">
+              继承值：{{
+                overrideTargetModule &&
+                Object.prototype.hasOwnProperty.call(overrideTargetModule.customValues, def.name)
+                  ? (overrideTargetModule.customValues[def.name] || '（空）')
+                  : (def.hasDefault ? (def.defaultValue || '（空）') : '未填写')
+              }}
+            </NText>
+            <NSpace :wrap="false" align="center" :size="6">
+              <NInput
+                v-model:value="overrideInputs[def.name]"
+                :type="overrideTargetModule?.sensitiveArgs.includes(def.name) ? 'password' : 'text'"
+                show-password-on="click"
+                size="small"
+                class="mono"
+                style="flex: 1"
+                :disabled="!overrideEnabled[def.name]"
+                placeholder="输入当前订阅专用的参数值"
+              />
+              <NButton
+                size="small"
+                secondary
+                :disabled="!overrideEnabled[def.name]"
+                @click="overrideInputs[def.name] = ''"
+              >
+                留空
+              </NButton>
+            </NSpace>
           </div>
 
           <NSpace justify="end">

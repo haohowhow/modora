@@ -1,0 +1,60 @@
+# Modora Nginx Reverse Proxy Example
+# Replace modora.example.com and certificate paths with your real values.
+# Requirements:
+#   - Do NOT log /sub/<token>/ or /sub-asset/<token>/ tokens
+#   - Disable proxy/CDN caching for /sub/*
+#   - Pass X-Forwarded-Proto https so session cookies set the Secure flag
+
+log_format modora_safe '$remote_addr - $time_local "$request_method $modora_redacted_uri $server_protocol" '
+                       '$status $body_bytes_sent "$http_user_agent"';
+
+map $request_uri $modora_redacted_uri {
+    ~^(/sub(?:-asset)?/)[^/]+(/.*)$  $1[REDACTED]$2;
+    ~^(/sub(?:-asset)?/)[^/?]+       $1[REDACTED];
+    default                          $request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name modora.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/modora.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/modora.example.com/privkey.pem;
+
+    access_log /var/log/nginx/modora.access.log modora_safe;
+
+    # Optional: restrict management UI / API to LAN or VPN subnets.
+    # location /api/ {
+    #     allow 10.0.0.0/8;
+    #     allow 192.168.0.0/16;
+    #     deny all;
+    #     proxy_pass http://127.0.0.1:8765;
+    #     ...
+    # }
+
+    location /sub/ {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_cache off;
+        proxy_no_cache 1;
+        proxy_cache_bypass 1;
+    }
+
+    location /sub-asset/ {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_cache off;
+        proxy_no_cache 1;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}

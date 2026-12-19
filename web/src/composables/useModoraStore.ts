@@ -1,11 +1,13 @@
 import { computed, ref } from 'vue'
-import { apiService, compileSubscriptionPreview } from '../api'
+import { ApiError, apiService, compileSubscriptionPreview } from '../api'
 import type {
   CreateApiTokenRequest,
   CreateSubscriptionRequest,
   ImportTextRequest,
+  LockScriptRequest,
   PatchModuleArgumentsRequest,
   PublishReleaseRequest,
+  UpdateNotificationConfigRequest,
 } from '../api'
 import type {
   ApiTokenRecord,
@@ -13,17 +15,25 @@ import type {
   AutoPublishPolicy,
   MetaStatus,
   ModuleInstance,
+  NotificationConfig,
+  OverrideRule,
+  ReadyzStatus,
   ReleaseRecord,
   Subscription,
   SubscriptionMember,
   SubscriptionPreview,
+  SubscriptionScriptView,
+  UnattendedRun,
+  UnattendedRunDetail,
+  UnattendedStatus,
 } from '../types/domain'
 
 const THEME_STORAGE_KEY = 'modora_theme_mode'
 
 const initialized = ref(false)
 const loading = ref(false)
-const authenticated = ref(true)
+const authenticated = ref(apiService.mode === 'mock')
+const bootstrapError = ref<string | null>(null)
 const isDark = ref(
   typeof window !== 'undefined' && window.localStorage?.getItem(THEME_STORAGE_KEY) === 'dark',
 )
@@ -33,13 +43,18 @@ const metaStatus = ref<MetaStatus>({
   mode: apiService.mode,
   meta: {
     name: 'Modora',
-    version: '0.1.0-prototype',
-    commit: 'mock-ui',
+    version: '-',
+    commit: '-',
     build_time: '-',
-    schema_version: '0001_init.sql',
+    schema_version: '-',
     webui_embedded: false,
   },
 })
+
+const readyzStatus = ref<ReadyzStatus | null>(null)
+const unattendedStatus = ref<UnattendedStatus | null>(null)
+const unattendedRuns = ref<UnattendedRun[]>([])
+const notificationConfig = ref<NotificationConfig | null>(null)
 
 const modules = ref<ModuleInstance[]>([])
 const subscriptions = ref<Subscription[]>([])
@@ -68,6 +83,10 @@ export function useModoraStore() {
   const blockingDiagnosticCount = computed(() => {
     let count = 0
     for (const sub of subscriptions.value) {
+      if (typeof sub.blockingErrorCount === 'number') {
+        count += sub.blockingErrorCount
+        continue
+      }
       const releases = releasesBySub.value[sub.id] ?? []
       const activeRel = releases.find((r) => r.id === sub.activeReleaseId) ?? null
       const preview = compileSubscriptionPreview({
@@ -89,23 +108,53 @@ export function useModoraStore() {
   }
 
   async function refreshMeta(): Promise<MetaStatus> {
-    const status = await apiService.getMetaStatus()
+    const [status, readyz] = await Promise.all([
+      apiService.getMetaStatus(),
+      apiService.getReadyzStatus(),
+    ])
     metaStatus.value = status
+    readyzStatus.value = readyz
     return status
+  }
+
+  function clearProtectedState(): void {
+    modules.value = []
+    subscriptions.value = []
+    releasesBySub.value = {}
+    policyAllowlist.value = []
+    apiTokens.value = []
+    auditEvents.value = []
+    unattendedStatus.value = null
+    unattendedRuns.value = []
+    notificationConfig.value = null
+  }
+
+  function handleAuthError(err: unknown): never {
+    if (err instanceof ApiError && err.status === 401) {
+      authenticated.value = false
+      clearProtectedState()
+    }
+    throw err
   }
 
   async function refreshAll(): Promise<void> {
     loading.value = true
     try {
-      const [sessionRes, mods, subs, policies, tokens, audits] = await Promise.all([
-        apiService.getSession(),
+      const sessionRes = await apiService.getSession()
+      authenticated.value = sessionRes.authenticated
+      if (!sessionRes.authenticated) {
+        clearProtectedState()
+        initialized.value = true
+        return
+      }
+
+      const [mods, subs, policies, tokens, audits] = await Promise.all([
         apiService.listModules(),
         apiService.listSubscriptions(),
         apiService.getPolicyAllowlist(),
         apiService.listApiTokens(),
         apiService.listAuditEvents(),
       ])
-      authenticated.value = sessionRes.authenticated
       modules.value = mods
       subscriptions.value = subs
       policyAllowlist.value = policies
@@ -116,15 +165,57 @@ export function useModoraStore() {
         subs.map(async (sub) => [sub.id, await apiService.listReleases(sub.id)] as const),
       )
       releasesBySub.value = Object.fromEntries(relEntries)
+
+      const [unStatus, unRuns, notifCfg] = await Promise.all([
+        apiService.getUnattendedStatus().catch(() => null),
+        apiService.listUnattendedRuns(20).catch(() => []),
+        apiService.getNotificationConfig().catch(() => null),
+      ])
+      unattendedStatus.value = unStatus
+      unattendedRuns.value = unRuns
+      notificationConfig.value = notifCfg
       initialized.value = true
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        authenticated.value = false
+        clearProtectedState()
+        initialized.value = true
+        return
+      }
+      throw err
     } finally {
       loading.value = false
     }
   }
 
+  function isTransientBootstrapError(err: unknown): boolean {
+    if (err instanceof TypeError) return true
+    if (err instanceof ApiError && err.status >= 500) return true
+    return false
+  }
+
   async function bootstrap(): Promise<void> {
     if (initialized.value) return
-    await Promise.all([refreshAll(), refreshMeta()])
+    bootstrapError.value = null
+    const metaPromise = refreshMeta()
+    const maxAttempts = apiService.mode === 'http' ? 4 : 1
+    let lastError: unknown
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        await refreshAll()
+        await metaPromise
+        return
+      } catch (err) {
+        lastError = err
+        if (attempt < maxAttempts && isTransientBootstrapError(err)) {
+          await new Promise((resolve) => setTimeout(resolve, 800))
+          continue
+        }
+        break
+      }
+    }
+    await metaPromise
+    bootstrapError.value = lastError instanceof Error ? lastError.message : String(lastError)
   }
 
   async function login(password: string): Promise<void> {
@@ -136,7 +227,11 @@ export function useModoraStore() {
   async function logout(): Promise<void> {
     await apiService.logout()
     authenticated.value = false
-    auditEvents.value = await apiService.listAuditEvents()
+    if (apiService.mode === 'mock') {
+      auditEvents.value = await apiService.listAuditEvents()
+    } else {
+      clearProtectedState()
+    }
   }
 
   async function importModulesFromUrls(urls: string[]) {
@@ -208,14 +303,106 @@ export function useModoraStore() {
     id: string,
     patch: {
       name?: string
-      platform?: 'ios' | 'macos'
+      platform?: 'ios' | 'macos' | 'tvos'
       coreVersion?: string
       autoPublishPolicy?: AutoPublishPolicy
     },
   ) {
-    const res = await apiService.updateSubscription(id, patch)
-    await refreshAll()
-    return res
+    try {
+      const res = await apiService.updateSubscription(id, patch)
+      await refreshAll()
+      return res
+    } catch (err) {
+      handleAuthError(err)
+    }
+  }
+
+  async function updateSubscriptionOverrides(
+    id: string,
+    overrides: OverrideRule[],
+    ifMatchRevision: number,
+  ) {
+    try {
+      const res = await apiService.updateSubscriptionOverrides(id, overrides, ifMatchRevision)
+      await refreshAll()
+      return res
+    } catch (err) {
+      handleAuthError(err)
+    }
+  }
+
+  async function listSubscriptionScripts(id: string): Promise<SubscriptionScriptView[]> {
+    try {
+      return await apiService.listSubscriptionScripts(id)
+    } catch (err) {
+      handleAuthError(err)
+    }
+  }
+
+  async function lockSubscriptionScript(id: string, req: LockScriptRequest) {
+    try {
+      const res = await apiService.lockSubscriptionScript(id, req)
+      await refreshAll()
+      return res
+    } catch (err) {
+      handleAuthError(err)
+    }
+  }
+
+  async function unlockSubscriptionScript(id: string, lockId: string) {
+    try {
+      await apiService.unlockSubscriptionScript(id, lockId)
+      await refreshAll()
+    } catch (err) {
+      handleAuthError(err)
+    }
+  }
+
+  async function setUnattendedEnabled(enabled: boolean) {
+    try {
+      const res = await apiService.setUnattendedEnabled(enabled)
+      unattendedStatus.value = res
+      await refreshAll()
+      return res
+    } catch (err) {
+      handleAuthError(err)
+    }
+  }
+
+  async function triggerUnattendedRun() {
+    try {
+      const res = await apiService.triggerUnattendedRun()
+      await refreshAll()
+      return res
+    } catch (err) {
+      handleAuthError(err)
+    }
+  }
+
+  async function getUnattendedRun(id: string): Promise<UnattendedRunDetail> {
+    try {
+      return await apiService.getUnattendedRun(id)
+    } catch (err) {
+      handleAuthError(err)
+    }
+  }
+
+  async function updateNotificationConfig(req: UpdateNotificationConfigRequest) {
+    try {
+      const res = await apiService.updateNotificationConfig(req)
+      notificationConfig.value = res
+      return res
+    } catch (err) {
+      handleAuthError(err)
+    }
+  }
+
+  async function testNotification() {
+    try {
+      return await apiService.testNotification()
+    } catch (err) {
+      handleAuthError(err)
+    }
   }
 
   async function rotateSubscriptionToken(id: string) {
@@ -283,8 +470,13 @@ export function useModoraStore() {
     initialized,
     loading,
     authenticated,
+    bootstrapError,
     isDark,
     metaStatus,
+    readyzStatus,
+    unattendedStatus,
+    unattendedRuns,
+    notificationConfig,
     modules,
     modulesById,
     subscriptions,
@@ -315,6 +507,10 @@ export function useModoraStore() {
     patchModuleArguments,
     createSubscription,
     updateSubscription,
+    updateSubscriptionOverrides,
+    listSubscriptionScripts,
+    lockSubscriptionScript,
+    unlockSubscriptionScript,
     rotateSubscriptionToken,
     updateSubscriptionMembers,
     createPreview,
@@ -324,6 +520,11 @@ export function useModoraStore() {
     updatePolicyAllowlist,
     createApiToken,
     revokeApiToken,
+    setUnattendedEnabled,
+    triggerUnattendedRun,
+    getUnattendedRun,
+    updateNotificationConfig,
+    testNotification,
     resetDemoData,
   }
 }

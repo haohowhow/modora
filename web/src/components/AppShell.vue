@@ -62,7 +62,9 @@ function go(path: string) {
 
 async function handleLockPreview() {
   await store.logout()
-  message.info('已锁定，输入任意密码可再次进入')
+  message.info(
+    store.metaStatus.value.mode === 'mock' ? '已锁定，输入任意密码可再次进入' : '已退出登录',
+  )
   navigateTo('/login')
 }
 </script>
@@ -149,17 +151,31 @@ async function handleLockPreview() {
         @click="navigateTo('/system', { tab: 'backend' })"
       >
         <NSpace align="center" justify="space-between">
-          <NText style="font-size: 12px; font-weight: 600">演示模式</NText>
+          <NText style="font-size: 12px; font-weight: 600">
+            {{ store.metaStatus.value.mode === 'mock' ? '演示模式' : '服务状态' }}
+          </NText>
           <NTag
             size="tiny"
-            :type="store.metaStatus.value.backendOnline ? 'success' : 'default'"
+            :type="store.metaStatus.value.backendOnline ? 'success' : 'warning'"
             :bordered="false"
           >
-            {{ store.metaStatus.value.backendOnline ? '服务在线' : '本地保存' }}
+            {{
+              store.metaStatus.value.mode === 'mock'
+                ? '本地保存'
+                : store.metaStatus.value.backendOnline
+                  ? '服务在线'
+                  : '服务离线'
+            }}
           </NTag>
         </NSpace>
         <NText depth="3" style="font-size: 11.5px; display: block; margin-top: 4px">
-          数据保存在浏览器，点此查看连接状态
+          {{
+            store.metaStatus.value.mode === 'mock'
+              ? '数据保存在浏览器，点此查看连接状态'
+              : store.unattendedStatus.value?.enabled
+                ? `无人值守运行中 · ${store.metaStatus.value.meta.version}`
+                : `版本 ${store.metaStatus.value.meta.version} · 点此查看详情`
+          }}
         </NText>
       </div>
     </aside>
@@ -190,11 +206,22 @@ async function handleLockPreview() {
           <NText v-if="isMobile" strong style="font-size: 16px">Modora</NText>
           <NTag
             size="small"
+            :type="
+              store.metaStatus.value.mode === 'mock'
+                ? 'default'
+                : store.metaStatus.value.backendOnline
+                  ? 'success'
+                  : 'error'
+            "
             :bordered="false"
             style="cursor: pointer"
             @click="navigateTo('/system', { tab: 'backend' })"
           >
-            {{ store.metaStatus.value.backendOnline ? '体验模式 · 服务已连接' : '体验模式 · 本地演示' }}
+            {{
+              store.metaStatus.value.mode === 'mock'
+                ? (store.metaStatus.value.backendOnline ? '演示模式 · 服务在线' : '演示模式 · 本地数据')
+                : (store.metaStatus.value.backendOnline ? `后端在线 · ${store.metaStatus.value.meta.version}` : '后端离线')
+            }}
           </NTag>
         </NSpace>
 
@@ -222,7 +249,7 @@ async function handleLockPreview() {
             size="small"
             quaternary
             circle
-            title="锁定页面"
+            :title="store.metaStatus.value.mode === 'mock' ? '锁定页面' : '退出登录'"
             @click="handleLockPreview"
           >
             <template #icon>

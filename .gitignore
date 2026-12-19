@@ -28,6 +28,8 @@ coverage.out
 web/node_modules/
 web/dist/
 web/.vite/
+web/test-results/
+web/playwright-report/
 
 # OS & editors
 .DS_Store

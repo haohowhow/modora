@@ -103,6 +103,8 @@ async function handleBatchUrlImport() {
     } else {
       message.warning(`已导入 ${okCount} 个，${errCount} 个失败（可在下方修改后重试）`)
     }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     submitting.value = false
   }
@@ -124,6 +126,8 @@ async function handleRetryLine(row: BatchImportLineResult) {
         message.error(res[0].errorMessage || '还是无法导入，请检查链接')
       }
     }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     retryingId.value = null
   }
@@ -208,7 +212,7 @@ async function handleFileImport() {
             <NText depth="2" style="font-size: 13px">
               把模块下载地址贴在下面，支持一次粘贴多行（每行一个 https:// 链接）。
             </NText>
-            <NButton size="tiny" secondary @click="fillDemoUrls">填入示例试试</NButton>
+            <NButton v-if="store.metaStatus.value.mode === 'mock'" size="tiny" secondary @click="fillDemoUrls">填入示例试试</NButton>
           </NSpace>
 
           <NInput

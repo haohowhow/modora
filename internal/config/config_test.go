@@ -12,6 +12,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("MODORA_KEY_FILE", "")
 	t.Setenv("MODORA_CHECK_INTERVAL", "")
 	t.Setenv("MODORA_RETAIN_RELEASES", "")
+	t.Setenv("MODORA_UNATTENDED", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -29,6 +30,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.RetainReleases != 30 {
 		t.Errorf("RetainReleases = %d, want 30", cfg.RetainReleases)
 	}
+	if cfg.UnattendedEnabled {
+		t.Errorf("UnattendedEnabled = true, want false by default")
+	}
 }
 
 func TestLoadOverridesAndValidation(t *testing.T) {
@@ -37,6 +41,7 @@ func TestLoadOverridesAndValidation(t *testing.T) {
 	t.Setenv("MODORA_PUBLIC_URL", "https://modora.example.test/")
 	t.Setenv("MODORA_CHECK_INTERVAL", "2h")
 	t.Setenv("MODORA_RETAIN_RELEASES", "50")
+	t.Setenv("MODORA_UNATTENDED", "true")
 
 	cfg, err := Load()
 	if err != nil {
@@ -51,6 +56,9 @@ func TestLoadOverridesAndValidation(t *testing.T) {
 	if cfg.RetainReleases != 50 {
 		t.Errorf("RetainReleases = %d, want 50", cfg.RetainReleases)
 	}
+	if !cfg.UnattendedEnabled {
+		t.Errorf("UnattendedEnabled = false, want true")
+	}
 
 	t.Setenv("MODORA_CHECK_INTERVAL", "-5m")
 	if _, err := Load(); err == nil {
@@ -61,5 +69,11 @@ func TestLoadOverridesAndValidation(t *testing.T) {
 	t.Setenv("MODORA_RETAIN_RELEASES", "0")
 	if _, err := Load(); err == nil {
 		t.Error("expected error for zero MODORA_RETAIN_RELEASES")
+	}
+
+	t.Setenv("MODORA_RETAIN_RELEASES", "30")
+	t.Setenv("MODORA_UNATTENDED", "not-a-bool")
+	if _, err := Load(); err == nil {
+		t.Error("expected error for invalid MODORA_UNATTENDED")
 	}
 }

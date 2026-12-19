@@ -38,8 +38,12 @@ const detailDiff = computed(() => {
 })
 
 async function handleTogglePin(rel: ReleaseRecord) {
-  const updated = await store.togglePinRelease(props.subscription.id, rel.id)
-  message.success(updated.pinned ? `已收藏第 ${updated.seq} 版（不会自动清理）` : `已取消收藏第 ${updated.seq} 版`)
+  try {
+    const updated = await store.togglePinRelease(props.subscription.id, rel.id)
+    message.success(updated.pinned ? `已收藏第 ${updated.seq} 版（不会自动清理）` : `已取消收藏第 ${updated.seq} 版`)
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
+  }
 }
 
 async function confirmRollback() {

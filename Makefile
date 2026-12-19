@@ -20,9 +20,12 @@ bootstrap:
 dev:
 	mkdir -p data
 	@set -euo pipefail; \
-	MODORA_DB="$${MODORA_DB:-data/modora.db}" go run ./cmd/modora migrate; \
+	if [ -z "$${MODORA_KEY_FILE:-}" ] && [ ! -e data/dev.key ]; then \
+		umask 077; openssl rand -hex 32 > data/dev.key; \
+	fi; \
+	MODORA_KEY_FILE="$${MODORA_KEY_FILE:-data/dev.key}" MODORA_DB="$${MODORA_DB:-data/modora.db}" go run ./cmd/modora migrate; \
 	trap 'kill 0' EXIT INT TERM; \
-	MODORA_DB="$${MODORA_DB:-data/modora.db}" MODORA_LISTEN="$${MODORA_LISTEN:-127.0.0.1:8765}" go run ./cmd/modora serve & \
+	MODORA_KEY_FILE="$${MODORA_KEY_FILE:-data/dev.key}" MODORA_DB="$${MODORA_DB:-data/modora.db}" MODORA_LISTEN="$${MODORA_LISTEN:-127.0.0.1:8765}" go run ./cmd/modora serve & \
 	pnpm --dir web dev & \
 	wait
 
@@ -41,7 +44,8 @@ test:
 	pnpm --dir web test
 
 e2e:
-	@echo "E2E test suite is scheduled for M4 (web UI + mock upstream)."
+	$(MAKE) build
+	pnpm --dir web test:e2e
 
 build:
 	pnpm --dir web build

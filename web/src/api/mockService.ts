@@ -11,12 +11,14 @@ import type {
   CreateSubscriptionRequest,
   CreateSubscriptionResponse,
   ImportTextRequest,
+  LockScriptRequest,
   ModoraApi,
   PatchModuleArgumentsRequest,
   PatchModuleArgumentsResponse,
   PublishReleaseRequest,
   PublishReleaseResponse,
   RotateTokenResponse,
+  UpdateNotificationConfigRequest,
 } from './service'
 import type {
   ApiTokenRecord,
@@ -26,10 +28,19 @@ import type {
   BatchImportLineResult,
   MetaStatus,
   ModuleInstance,
+  NotificationChannelResult,
+  NotificationConfig,
+  OverrideRule,
+  ReadyzStatus,
   ReleaseRecord,
+  ScriptLockRecord,
   Subscription,
   SubscriptionMember,
   SubscriptionPreview,
+  SubscriptionScriptView,
+  UnattendedRun,
+  UnattendedRunDetail,
+  UnattendedStatus,
 } from '../types/domain'
 
 const STORAGE_KEY = 'modora_prototype_state_v1'
@@ -96,6 +107,17 @@ export function createMockService(options: MockServiceOptions = {}): ModoraApi {
   const idempotencyCache = new Map<string, PublishReleaseResponse>()
 
   let state: MockState = loadState()
+  let mockUnattendedEnabled = false
+  const mockUnattendedRuns: UnattendedRun[] = []
+  let mockNotif: NotificationConfig = {
+    enabled: false,
+    barkUrl: '',
+    barkConfigured: false,
+    webhookUrl: '',
+    webhookConfigured: false,
+    events: ['auto_pause', 'publish'],
+  }
+  const mockScriptLocks = new Map<string, ScriptLockRecord[]>()
 
   function loadState(): MockState {
     if (persist && typeof window !== 'undefined' && window.localStorage) {
@@ -1155,6 +1177,151 @@ export function createMockService(options: MockServiceOptions = {}): ModoraApi {
 
     async listAuditEvents(): Promise<AuditEventRecord[]> {
       return clone(state.auditEvents)
+    },
+
+    async getReadyzStatus(): Promise<ReadyzStatus | null> {
+      return {
+        status: 'ready',
+        checks: {
+          database: 'mock',
+          migrations: 'mock',
+          key: { configured: false, valid: true },
+        },
+      }
+    },
+
+    async updateSubscriptionOverrides(
+      id: string,
+      overrides: OverrideRule[],
+      ifMatchRevision: number,
+    ): Promise<Subscription> {
+      const sub = state.subscriptions.find((s) => s.id === id)
+      if (!sub) throw new ApiError(404, 'SUBSCRIPTION_NOT_FOUND', `未找到订阅 ${id}`)
+      if (sub.draftRevision !== ifMatchRevision) {
+        throw new ApiError(412, 'PRECONDITION_FAILED', '草稿版本冲突，请刷新后重试')
+      }
+      sub.overrides = clone(overrides)
+      sub.draftRevision += 1
+      sub.updatedAt = nowIso()
+      saveState()
+      return clone(sub)
+    },
+
+    async listSubscriptionScripts(id: string): Promise<SubscriptionScriptView[]> {
+      const locks = mockScriptLocks.get(id) ?? []
+      return locks.map((l) => ({
+        scriptName: l.scriptName,
+        originalUrl: l.originalUrl,
+        instanceId: '',
+        instanceAlias: 'Mock',
+        locked: true,
+        lockId: l.id,
+        sha256: l.sha256,
+        pinnedUrl: l.pinnedUrl,
+        sizeBytes: l.sizeBytes,
+        lockedAt: l.lockedAt,
+      }))
+    },
+
+    async lockSubscriptionScript(
+      id: string,
+      req: LockScriptRequest,
+    ): Promise<ScriptLockRecord | ScriptLockRecord[]> {
+      if (req.lockAll) return clone(mockScriptLocks.get(id) ?? [])
+      const rec: ScriptLockRecord = {
+        id: `slk_${randomHex(6)}`,
+        subscriptionId: id,
+        scriptName: req.scriptName || 'script',
+        originalUrl: req.originalUrl || '',
+        snapshotId: `snap_${randomHex(6)}`,
+        sha256: sha256Hex(req.originalUrl || ''),
+        pinnedUrl: `/sub-asset/mock/${sha256Hex(req.originalUrl || '')}.js`,
+        sizeBytes: 128,
+        lockedBy: 'admin',
+        lockedAt: nowIso(),
+      }
+      const list = mockScriptLocks.get(id) ?? []
+      mockScriptLocks.set(id, [...list.filter((x) => x.originalUrl !== rec.originalUrl), rec])
+      return clone(rec)
+    },
+
+    async unlockSubscriptionScript(id: string, lockId: string): Promise<void> {
+      const list = mockScriptLocks.get(id) ?? []
+      mockScriptLocks.set(id, list.filter((x) => x.id !== lockId))
+    },
+
+    async getUnattendedStatus(): Promise<UnattendedStatus> {
+      return {
+        enabled: mockUnattendedEnabled,
+        interval_seconds: 21600,
+        running: false,
+        updated_by: 'admin',
+        updated_at: nowIso(),
+        last_run: mockUnattendedRuns[0] ?? null,
+      }
+    },
+
+    async setUnattendedEnabled(enabled: boolean): Promise<UnattendedStatus> {
+      mockUnattendedEnabled = enabled
+      return {
+        enabled: mockUnattendedEnabled,
+        interval_seconds: 21600,
+        running: false,
+        updated_by: 'admin',
+        updated_at: nowIso(),
+        last_run: mockUnattendedRuns[0] ?? null,
+      }
+    },
+
+    async listUnattendedRuns(): Promise<UnattendedRun[]> {
+      return clone(mockUnattendedRuns)
+    },
+
+    async triggerUnattendedRun(): Promise<UnattendedRun> {
+      if (!mockUnattendedEnabled) {
+        throw new ApiError(409, 'UNATTENDED_DISABLED', '请先开启无人值守模式')
+      }
+      const run: UnattendedRun = {
+        id: `run_${randomHex(6)}`,
+        trigger: 'manual',
+        status: 'completed',
+        started_at: nowIso(),
+        finished_at: nowIso(),
+        published_count: 0,
+        paused_count: 0,
+        skipped_count: 0,
+        failed_count: 0,
+        noop_count: state.subscriptions.length,
+        summary: {},
+      }
+      mockUnattendedRuns.unshift(run)
+      return clone(run)
+    },
+
+    async getUnattendedRun(id: string): Promise<UnattendedRunDetail> {
+      const run = mockUnattendedRuns.find((r) => r.id === id)
+      if (!run) throw new ApiError(404, 'RUN_NOT_FOUND', '未找到运行记录')
+      return { run: clone(run), decisions: [] }
+    },
+
+    async getNotificationConfig(): Promise<NotificationConfig> {
+      return clone(mockNotif)
+    },
+
+    async updateNotificationConfig(req: UpdateNotificationConfigRequest): Promise<NotificationConfig> {
+      mockNotif = {
+        enabled: req.enabled,
+        barkUrl: req.barkUrl ? 'https://api.day.app/••••••' : mockNotif.barkUrl,
+        barkConfigured: Boolean(req.barkUrl || mockNotif.barkConfigured),
+        webhookUrl: req.webhookUrl ? 'https://hooks.example.com/••••••' : mockNotif.webhookUrl,
+        webhookConfigured: Boolean(req.webhookUrl || mockNotif.webhookConfigured),
+        events: [...req.events],
+      }
+      return clone(mockNotif)
+    },
+
+    async testNotification(): Promise<NotificationChannelResult[]> {
+      return [{ channel: 'bark', success: true, status: 200 }]
     },
 
     async resetDemoData(): Promise<void> {
