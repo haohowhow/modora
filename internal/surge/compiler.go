@@ -28,6 +28,10 @@ const (
 	diagRelativePathUnresolved = "RELATIVE_PATH_UNRESOLVED"
 	diagHostConflict           = "HOST_CONFLICT"
 	diagGeneralConflict        = "GENERAL_CONFLICT"
+	diagPanelConflict          = "PANEL_CONFLICT"
+	diagSSIDSettingConflict    = "SSID_SETTING_CONFLICT"
+	diagOverrideForbidden      = "OVERRIDE_FORBIDDEN"
+	diagOverrideInvalid        = "OVERRIDE_INVALID"
 	diagUnknownPolicy          = "UNKNOWN_POLICY"
 	diagPolicyListUnverified   = "POLICY_LIST_UNVERIFIED"
 	diagMatchOverlap           = "MATCH_OVERLAP"
@@ -45,6 +49,8 @@ var supportedSectionOrder = []string{
 	"Host",
 	"Script",
 	"MITM",
+	"Panel",
+	"SSID Setting",
 }
 
 var supportedSectionSet = map[string]bool{
@@ -57,6 +63,8 @@ var supportedSectionSet = map[string]bool{
 	"Host":           true,
 	"Script":         true,
 	"MITM":           true,
+	"Panel":          true,
+	"SSID Setting":   true,
 }
 
 var forbiddenSectionSet = map[string]bool{
@@ -159,6 +167,8 @@ func Compile(req CompileRequest) (CompileResult, error) {
 	seenScriptPaths := make(map[string][]scriptExecSeen)
 	seenHosts := make(map[string]hostSeen)
 	seenGeneral := make(map[string]generalSeen)
+	seenPanels := make(map[string]generalSeen)
+	seenSSIDs := make(map[string]generalSeen)
 	seenMatches := make(map[string]matchSeen)
 
 	sawRuleWithPolicy := false
@@ -418,6 +428,12 @@ func Compile(req CompileRequest) (CompileResult, error) {
 							Message:       "脚本「" + scriptName + "」使用相对路径且无法解析为安全的 HTTPS 地址。",
 							Suggestion:    "请将 script-path 改为完整的 https:// 地址，或从有效 HTTPS 来源导入。",
 						})
+					}
+					if !unresolved && len(req.LockedScripts) > 0 {
+						if pinned, ok := req.LockedScripts[meta.path]; ok && pinned != "" {
+							resolvedRHS = replaceAttributeValue(resolvedRHS, "script-path", pinned)
+							meta.path = pinned
+						}
 					}
 					finalLine := scriptName + " = " + resolvedRHS
 					if !strings.Contains(trimmed, " = ") {
@@ -679,6 +695,55 @@ func Compile(req CompileRequest) (CompileResult, error) {
 					mitmOtherSet[trimmed] = true
 					mitmOtherLines = append(mitmOtherLines, entry(trimmed))
 				}
+			case "Panel":
+				eq := strings.Index(trimmed, "=")
+				if eq > 0 {
+					key := strings.TrimSpace(trimmed[:eq])
+					normKey := strings.ToLower(key)
+					val := strings.TrimSpace(trimmed[eq+1:])
+					prev, exists := seenPanels[normKey]
+					if exists && prev.value != val {
+						addDiag(Diagnostic{
+							Code:          diagPanelConflict,
+							Severity:      SeverityError,
+							InstanceID:    module.InstanceID,
+							InstanceAlias: module.Alias,
+							Section:       "Panel",
+							Line:          lineNum,
+							Message:       "面板「" + key + "」在两个模块里定义不同，无法自动合并。",
+							Related:       []string{"和「" + prev.instanceAlias + "」第 " + itoa(prev.line) + " 行定义冲突"},
+							Suggestion:    "关闭其中冲突的模块即可继续发布。",
+						})
+					} else if !exists {
+						seenPanels[normKey] = generalSeen{value: val, instanceAlias: module.Alias, line: lineNum}
+						buckets["Panel"] = append(buckets["Panel"], entry(trimmed))
+					}
+				} else {
+					buckets["Panel"] = append(buckets["Panel"], entry(trimmed))
+				}
+			case "SSID Setting":
+				ssidKey, settingVal := parseSSIDSetting(trimmed)
+				if ssidKey != "" {
+					prev, exists := seenSSIDs[ssidKey]
+					if exists && prev.value != settingVal {
+						addDiag(Diagnostic{
+							Code:          diagSSIDSettingConflict,
+							Severity:      SeverityError,
+							InstanceID:    module.InstanceID,
+							InstanceAlias: module.Alias,
+							Section:       "SSID Setting",
+							Line:          lineNum,
+							Message:       "SSID「" + ssidKey + "」在两个模块里配置不同，无法自动合并。",
+							Related:       []string{"和「" + prev.instanceAlias + "」第 " + itoa(prev.line) + " 行配置冲突"},
+							Suggestion:    "关闭其中冲突的模块即可继续发布。",
+						})
+					} else if !exists {
+						seenSSIDs[ssidKey] = generalSeen{value: settingVal, instanceAlias: module.Alias, line: lineNum}
+						buckets["SSID Setting"] = append(buckets["SSID Setting"], entry(trimmed))
+					}
+				} else {
+					buckets["SSID Setting"] = append(buckets["SSID Setting"], entry(trimmed))
+				}
 			default:
 				// URL Rewrite, Header Rewrite, Body Rewrite
 				if matchKey := patternMatchKey(currentSection, trimmed); matchKey != "" {
@@ -724,6 +789,14 @@ func Compile(req CompileRequest) (CompileResult, error) {
 			buckets["MITM"] = append(buckets["MITM"], extra)
 		}
 	}
+
+	overrideHits := applyOverrides(req.Overrides, buckets, &diagnostics, func(alias, id string) {
+		if !certDisabledSeen[id] {
+			certDisabledSeen[id] = true
+			certDisabledAliases = append(certDisabledAliases, alias)
+			certDisabledID = id
+		}
+	})
 
 	if len(certDisabledAliases) > 0 {
 		risk := Risk{
@@ -814,11 +887,12 @@ func Compile(req CompileRequest) (CompileResult, error) {
 
 	sum := sha256.Sum256(output)
 	return CompileResult{
-		Output:      output,
-		SHA256:      hex.EncodeToString(sum[:]),
-		Diagnostics: diagnostics,
-		Risks:       risks,
-		SourceMap:   sourceMap,
+		Output:       output,
+		SHA256:       hex.EncodeToString(sum[:]),
+		Diagnostics:  diagnostics,
+		Risks:        risks,
+		SourceMap:    sourceMap,
+		OverrideHits: overrideHits,
 	}, nil
 }
 

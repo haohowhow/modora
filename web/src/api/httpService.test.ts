@@ -83,4 +83,49 @@ describe('createHttpService', () => {
     )
     await expect(api.listModules()).rejects.toBeInstanceOf(ApiError)
   })
+
+  it('calls unattended, overrides, scripts, notifications, and readyz endpoints', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 'ready', checks: { database: 'ok' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ enabled: true, interval_seconds: 21600, running: false, updated_by: 'admin', updated_at: '', last_run: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'sub1', overrides: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ enabled: true, barkUrl: 'https://api.day.app/••••••', barkConfigured: true, webhookUrl: '', webhookConfigured: false, events: ['publish'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+
+    const api = createHttpService()
+    const readyz = await api.getReadyzStatus()
+    expect(readyz?.status).toBe('ready')
+    expect((await api.setUnattendedEnabled(true)).enabled).toBe(true)
+    await api.updateSubscriptionOverrides('sub1', [{ id: 'ov1', enabled: true, section: 'Rule', action: 'append', value: 'DOMAIN,x.com,DIRECT' }], 3)
+    const ovHeaders = new Headers(fetchMock.mock.calls[2]?.[1]?.headers)
+    expect(ovHeaders.get('If-Match')).toBe('3')
+    expect(await api.listSubscriptionScripts('sub1')).toEqual([])
+    expect((await api.getNotificationConfig()).barkConfigured).toBe(true)
+  })
 })

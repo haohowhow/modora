@@ -356,7 +356,7 @@ paths:
               properties:
                 name: { type: string }
                 slug: { type: string }
-                platform: { type: string, enum: [ios, macos] }
+                platform: { type: string, enum: [ios, macos, tvos] }
                 coreVersion: { type: string }
                 autoPublishPolicy: { type: string, enum: [manual, safe, paused] }
       responses:
@@ -393,7 +393,7 @@ paths:
               additionalProperties: false
               properties:
                 name: { type: string }
-                platform: { type: string, enum: [ios, macos] }
+                platform: { type: string, enum: [ios, macos, tvos] }
                 coreVersion: { type: string }
                 autoPublishPolicy: { type: string, enum: [manual, safe, paused] }
       responses:
@@ -448,6 +448,155 @@ paths:
               schema: { $ref: '#/components/schemas/Subscription' }
         '412': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}/overrides:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+    put:
+      summary: Replace subscription-local post-merge overrides (If-Match draft revision)
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [overrides]
+              properties:
+                overrides:
+                  type: array
+                  items: { $ref: '#/components/schemas/OverrideRule' }
+      responses:
+        '200':
+          description: Updated subscription
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscription' }
+        '412': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}/scripts:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+    get:
+      summary: List external HTTPS scripts referenced by the subscription draft and their lock status
+      responses:
+        '200':
+          description: Subscription scripts
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SubscriptionScriptView' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}/scripts/lock:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+    post:
+      summary: Fetch and lock one external script or all scripts for a subscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scriptName: { type: string }
+                originalUrl: { type: string }
+                lockAll: { type: boolean }
+      responses:
+        '200':
+          description: Lock record or list of lock records
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}/scripts/{lockId}:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+      - name: lockId
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      summary: Remove a subscription script lock (historical snapshot remains downloadable)
+      responses:
+        '204': { description: Unlocked }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/notifications:
+    get:
+      summary: Get masked notification settings (Bark / Webhook)
+      responses:
+        '200':
+          description: Masked notification config
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationConfigView' }
+    put:
+      summary: Update encrypted notification settings (masked URLs preserve existing values)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled, events]
+              properties:
+                enabled: { type: boolean }
+                barkUrl: { type: string }
+                webhookUrl: { type: string }
+                events:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: Updated masked notification config
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationConfigView' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/notifications/test:
+    post:
+      summary: Send a synchronous test notification to configured channels
+      responses:
+        '200':
+          description: Per-channel delivery results
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: object, additionalProperties: true }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/mcp:
+    post:
+      summary: JSON-RPC 2.0 MCP endpoint enforcing per-tool API token scopes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        '200':
+          description: JSON-RPC response
+        '204':
+          description: Notification acknowledged
+  /sub-asset/{token}/{sha256}.js:
+    get:
+      summary: Serve an immutable locked script snapshot authenticated by HMAC capability token
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sha256
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Locked JavaScript snapshot
+        '304':
+          description: Not modified
+        '404': { $ref: '#/components/responses/Error' }
   /api/v1/subscriptions/{id}/previews:
     parameters:
       - $ref: '#/components/parameters/SubscriptionId'
@@ -899,7 +1048,7 @@ components:
         id: { type: string }
         slug: { type: string }
         name: { type: string }
-        platform: { type: string, enum: [ios, macos] }
+        platform: { type: string, enum: [ios, macos, tvos] }
         coreVersion: { type: string }
         draftRevision: { type: integer }
         activeReleaseId: { type: [string, 'null'] }
@@ -909,10 +1058,15 @@ components:
         members:
           type: array
           items: { $ref: '#/components/schemas/SubscriptionMember' }
+        overrides:
+          type: array
+          items: { $ref: '#/components/schemas/OverrideRule' }
         lastUpstreamCheckAt: { type: string }
         lastPublishedAt: { type: [string, 'null'] }
         lastDownloadedAt: { type: [string, 'null'] }
         hasPendingDraft: { type: boolean }
+        manualDraft: { type: boolean }
+        blockingErrorCount: { type: integer }
         createdAt: { type: string }
         updatedAt: { type: string }
     DiagnosticItem:
@@ -962,6 +1116,9 @@ components:
         risks:
           type: array
           items: { $ref: '#/components/schemas/RiskItem' }
+        overrideHits:
+          type: array
+          items: { $ref: '#/components/schemas/OverrideHit' }
         unchangedFromActive: { type: boolean }
         blocked: { type: boolean }
         expiresAt: { type: string }
@@ -1060,3 +1217,47 @@ components:
           items: { type: string }
         detail: { type: object, additionalProperties: true }
         created_at: { type: string }
+    OverrideRule:
+      type: object
+      required: [enabled, section, action]
+      properties:
+        id: { type: string }
+        enabled: { type: boolean }
+        section: { type: string }
+        action: { type: string, enum: [append, remove, replace] }
+        matchType: { type: string, enum: [exact, contains, regex] }
+        match: { type: string }
+        value: { type: string }
+        comment: { type: string }
+    OverrideHit:
+      type: object
+      properties:
+        overrideId: { type: string }
+        comment: { type: string }
+        section: { type: string }
+        action: { type: string }
+        hits: { type: integer }
+    SubscriptionScriptView:
+      type: object
+      properties:
+        scriptName: { type: string }
+        originalUrl: { type: string }
+        instanceId: { type: string }
+        instanceAlias: { type: string }
+        locked: { type: boolean }
+        lockId: { type: string }
+        sha256: { type: string }
+        pinnedUrl: { type: string }
+        sizeBytes: { type: integer }
+        lockedAt: { type: string }
+    NotificationConfigView:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        barkUrl: { type: string }
+        barkConfigured: { type: boolean }
+        webhookUrl: { type: string }
+        webhookConfigured: { type: boolean }
+        events:
+          type: array
+          items: { type: string }

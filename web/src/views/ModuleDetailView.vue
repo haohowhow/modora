@@ -41,14 +41,27 @@ const highlightLine = ref<number | undefined>(undefined)
 const editingAlias = ref(false)
 const aliasDraft = ref('')
 
+const SENSITIVE_MASK = '••••••••'
+
 const argModeMap = ref<Record<string, 'inherit' | 'custom'>>({})
 const argInputMap = ref<Record<string, string>>({})
 const sensitiveSet = ref<Record<string, boolean>>({})
+const dirtySensitiveArgs = ref<Record<string, boolean>>({})
 const showSecretMap = ref<Record<string, boolean>>({})
 const savingArgs = ref(false)
 const previewUseUnsaved = ref(true)
 const checkingUpdate = ref(false)
 const actingCandidate = ref(false)
+
+function isStoredMasked(name: string): boolean {
+  const mod = moduleItem.value
+  if (!mod) return false
+  return (
+    mod.sensitiveArgs.includes(name) &&
+    mod.customValues[name] === SENSITIVE_MASK &&
+    !dirtySensitiveArgs.value[name]
+  )
+}
 
 function syncFormFromModule() {
   const mod = moduleItem.value
@@ -59,13 +72,19 @@ function syncFormFromModule() {
   const nextSens: Record<string, boolean> = {}
   for (const def of mod.argumentDefs) {
     const hasCustom = Object.prototype.hasOwnProperty.call(mod.customValues, def.name)
+    const isSens = mod.sensitiveArgs.includes(def.name)
     nextModes[def.name] = hasCustom ? 'custom' : 'inherit'
-    nextInputs[def.name] = hasCustom ? mod.customValues[def.name] : def.defaultValue ?? ''
-    nextSens[def.name] = mod.sensitiveArgs.includes(def.name)
+    if (hasCustom && isSens && mod.customValues[def.name] === SENSITIVE_MASK) {
+      nextInputs[def.name] = ''
+    } else {
+      nextInputs[def.name] = hasCustom ? mod.customValues[def.name] : def.defaultValue ?? ''
+    }
+    nextSens[def.name] = isSens
   }
   argModeMap.value = nextModes
   argInputMap.value = nextInputs
   sensitiveSet.value = nextSens
+  dirtySensitiveArgs.value = {}
 }
 
 watch(
@@ -93,8 +112,12 @@ const isArgsDirty = computed(() => {
     const wasCustom = Object.prototype.hasOwnProperty.call(mod.customValues, def.name)
     const curMode = argModeMap.value[def.name] ?? 'inherit'
     if (wasCustom !== (curMode === 'custom')) return true
-    if (curMode === 'custom' && mod.customValues[def.name] !== (argInputMap.value[def.name] ?? '')) {
-      return true
+    if (curMode === 'custom') {
+      if (isStoredMasked(def.name)) {
+        // untouched encrypted secret
+      } else if (mod.customValues[def.name] !== (argInputMap.value[def.name] ?? '')) {
+        return true
+      }
     }
     if (Boolean(sensitiveSet.value[def.name]) !== mod.sensitiveArgs.includes(def.name)) {
       return true
@@ -131,7 +154,7 @@ const renderedOutput = computed(() => {
   const values: Record<string, string> = {}
   for (const def of mod.argumentDefs) {
     if (argModeMap.value[def.name] === 'custom') {
-      values[def.name] = argInputMap.value[def.name] ?? ''
+      values[def.name] = isStoredMasked(def.name) ? SENSITIVE_MASK : argInputMap.value[def.name] ?? ''
     }
   }
   return renderModuleSource(mod.rawContent, values)
@@ -146,16 +169,19 @@ const candidateDiff = computed(() => {
 function setArgCustomValue(name: string, val: string) {
   argModeMap.value[name] = 'custom'
   argInputMap.value[name] = val
+  dirtySensitiveArgs.value[name] = true
 }
 
 function setArgEmptyString(name: string) {
   argModeMap.value[name] = 'custom'
   argInputMap.value[name] = ''
+  dirtySensitiveArgs.value[name] = true
 }
 
 function resetArgToInherit(name: string, defaultValue?: string) {
   argModeMap.value[name] = 'inherit'
   argInputMap.value[name] = defaultValue ?? ''
+  dirtySensitiveArgs.value[name] = false
 }
 
 function jumpToRawLine(line: number) {
@@ -186,7 +212,9 @@ async function saveArguments() {
       sensitiveArgs.push(def.name)
     }
     if (argModeMap.value[def.name] === 'custom') {
-      set[def.name] = argInputMap.value[def.name] ?? ''
+      if (!isStoredMasked(def.name)) {
+        set[def.name] = argInputMap.value[def.name] ?? ''
+      }
     } else if (Object.prototype.hasOwnProperty.call(mod.customValues, def.name)) {
       unset.push(def.name)
     }
@@ -210,6 +238,16 @@ async function saveArguments() {
   }
 }
 
+async function handleToggleModuleEnabled(v: boolean) {
+  if (!moduleItem.value) return
+  try {
+    await store.updateModule(moduleItem.value.id, { enabled: v })
+    message.success(v ? '已启用模块' : '已停用模块')
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
+  }
+}
+
 async function handleCheckUpdate() {
   if (!moduleItem.value) return
   checkingUpdate.value = true
@@ -221,6 +259,8 @@ async function handleCheckUpdate() {
     } else {
       message.success('当前已经是最新版本')
     }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     checkingUpdate.value = false
   }
@@ -233,6 +273,8 @@ async function handleAcceptCandidate() {
     await store.acceptModuleCandidate(moduleItem.value.id)
     syncFormFromModule()
     message.success('已更新到新版本，记得去对应订阅点发布')
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     actingCandidate.value = false
   }
@@ -244,6 +286,8 @@ async function handleDismissCandidate() {
   try {
     await store.dismissModuleCandidate(moduleItem.value.id)
     message.info('已忽略本次更新')
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     actingCandidate.value = false
   }
@@ -315,7 +359,7 @@ async function handleDismissCandidate() {
             <NText depth="2" style="font-size: 13px">启用此模块</NText>
             <NSwitch
               :value="moduleItem.enabled"
-              @update:value="(v) => store.updateModule(moduleItem!.id, { enabled: v })"
+              @update:value="handleToggleModuleEnabled"
             />
           </NSpace>
           <NButton size="small" :loading="checkingUpdate" @click="handleCheckUpdate">
@@ -414,7 +458,13 @@ async function handleDismissCandidate() {
                   :type="sensitiveSet[def.name] && !showSecretMap[def.name] ? 'password' : 'text'"
                   class="mono"
                   style="flex: 1; min-width: 220px"
-                  :placeholder="def.hasDefault ? `默认：${def.defaultValue || '空'}` : '请在这里填入参数值'"
+                  :placeholder="
+                    isStoredMasked(def.name)
+                      ? '已加密保存（输入新值以替换）'
+                      : def.hasDefault
+                        ? `默认：${def.defaultValue || '空'}`
+                        : '请在这里填入参数值'
+                  "
                   @update:value="(val) => setArgCustomValue(def.name, val)"
                 />
 
@@ -457,7 +507,11 @@ async function handleDismissCandidate() {
                   }}
                   · 当前使用：{{
                     argModeMap[def.name] === 'custom'
-                      ? (argInputMap[def.name] === '' ? '（已设为空）' : argInputMap[def.name])
+                      ? (isStoredMasked(def.name)
+                          ? '••••••••（已加密保存）'
+                          : argInputMap[def.name] === ''
+                            ? '（已设为空）'
+                            : argInputMap[def.name])
                       : (def.hasDefault ? (def.defaultValue === '' ? '（空）' : def.defaultValue) : '未填写')
                   }}
                 </NText>
@@ -474,6 +528,57 @@ async function handleDismissCandidate() {
                 不能输入换行或特殊控制字符，请修改后再保存。
               </NText>
             </NSpace>
+          </NCard>
+
+          <NCard
+            v-if="moduleItem.argumentDefs.length > 0 && impactedSubs.length > 0"
+            size="small"
+            title="多设备 / 订阅参数对比"
+          >
+            <div style="overflow-x: auto">
+              <table style="width: 100%; border-collapse: collapse; font-size: 12.5px">
+                <thead>
+                  <tr style="text-align: left; border-bottom: 1px solid var(--modora-border); color: var(--modora-text-muted)">
+                    <th style="padding: 8px 10px">参数</th>
+                    <th style="padding: 8px 10px">默认</th>
+                    <th style="padding: 8px 10px">模块库</th>
+                    <th v-for="sub in impactedSubs" :key="sub.id" style="padding: 8px 10px">
+                      <NButton text size="tiny" type="primary" @click="navigateTo(`/subscriptions/${sub.id}`, { tab: 'members' })">
+                        {{ sub.name }}
+                      </NButton>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="def in moduleItem.argumentDefs" :key="def.name" style="border-bottom: 1px solid var(--modora-border)">
+                    <td class="mono" style="padding: 8px 10px; font-weight: 600">{{ def.name }}</td>
+                    <td class="mono" style="padding: 8px 10px">{{ def.hasDefault ? (def.defaultValue || '（空）') : '-' }}</td>
+                    <td class="mono" style="padding: 8px 10px">
+                      {{
+                        Object.prototype.hasOwnProperty.call(moduleItem.customValues, def.name)
+                          ? (moduleItem.customValues[def.name] || '（空）')
+                          : '继承默认'
+                      }}
+                    </td>
+                    <td v-for="sub in impactedSubs" :key="sub.id" class="mono" style="padding: 8px 10px">
+                      <NTag
+                        v-if="
+                          Object.prototype.hasOwnProperty.call(
+                            sub.members.find((m) => m.instanceId === moduleItem!.id)?.overrides ?? {},
+                            def.name,
+                          )
+                        "
+                        size="tiny"
+                        type="info"
+                      >
+                        覆写：{{ sub.members.find((m) => m.instanceId === moduleItem!.id)?.overrides[def.name] || '（空）' }}
+                      </NTag>
+                      <NText v-else depth="3">沿用模块库</NText>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </NCard>
 
           <div
@@ -567,6 +672,11 @@ async function handleDismissCandidate() {
             <NAlert type="warning" title="原作者发布了新版本">
               <NSpace vertical :size="6">
                 <div>{{ moduleItem.candidateUpdate.summary }}</div>
+                <NSpace v-if="moduleItem.candidateUpdate.riskFlags?.length" :size="6" wrap>
+                  <NTag v-for="flag in moduleItem.candidateUpdate.riskFlags" :key="flag" size="tiny" type="error">
+                    {{ flag }}
+                  </NTag>
+                </NSpace>
               </NSpace>
             </NAlert>
 

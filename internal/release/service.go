@@ -13,6 +13,7 @@ import (
 
 	"modora.local/server/internal/auditctx"
 	"modora.local/server/internal/fetch"
+	"modora.local/server/internal/notify"
 	"modora.local/server/internal/secret"
 )
 
@@ -22,6 +23,7 @@ type Options struct {
 	RetainReleases int
 	CheckInterval  time.Duration
 	Clock          func() time.Time
+	Notifier       notify.Sender
 }
 
 // Service orchestrates module persistence, subscription compilation, previews,
@@ -30,6 +32,7 @@ type Service struct {
 	db             *sql.DB
 	box            *secret.Box
 	fetcher        fetch.Fetcher
+	notifier       notify.Sender
 	publicURL      string
 	retainReleases int
 	checkInterval  time.Duration
@@ -40,6 +43,9 @@ type Service struct {
 func NewService(db *sql.DB, box *secret.Box, fetcher fetch.Fetcher, opts Options) *Service {
 	if fetcher == nil {
 		fetcher = fetch.NewClient()
+	}
+	if opts.Notifier == nil {
+		opts.Notifier = notify.NewHTTPClientSender()
 	}
 	if opts.RetainReleases <= 0 {
 		opts.RetainReleases = 30
@@ -55,6 +61,7 @@ func NewService(db *sql.DB, box *secret.Box, fetcher fetch.Fetcher, opts Options
 		db:             db,
 		box:            box,
 		fetcher:        fetcher,
+		notifier:       opts.Notifier,
 		publicURL:      opts.PublicURL,
 		retainReleases: opts.RetainReleases,
 		checkInterval:  opts.CheckInterval,

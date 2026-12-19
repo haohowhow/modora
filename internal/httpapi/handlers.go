@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -11,7 +12,9 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"modora.local/server/internal/auth"
+	"modora.local/server/internal/mcp"
 	"modora.local/server/internal/release"
+	"modora.local/server/internal/surge"
 	"modora.local/server/internal/unattended"
 )
 
@@ -437,6 +440,78 @@ func registerReleaseRoutes(api *gin.RouterGroup, svc *release.Service, authSvc *
 		}
 		c.JSON(http.StatusOK, item)
 	})
+	subs.PUT("/:id/overrides", func(c *gin.Context) {
+		var body struct {
+			Overrides []surge.OverrideRule `json:"overrides"`
+		}
+		if !decodeStrictJSON(c, &body) {
+			return
+		}
+		rawIfMatch := strings.TrimSpace(c.GetHeader("If-Match"))
+		if rawIfMatch == "" {
+			writeError(c, http.StatusBadRequest, "IF_MATCH_REQUIRED", "If-Match header with draft revision is required")
+			return
+		}
+		rawIfMatch = strings.Trim(rawIfMatch, `"`)
+		ifMatch, err := strconv.Atoi(rawIfMatch)
+		if err != nil {
+			writeError(c, http.StatusBadRequest, "INVALID_IF_MATCH", "If-Match header must be a draft revision number")
+			return
+		}
+		if body.Overrides == nil {
+			body.Overrides = []surge.OverrideRule{}
+		}
+		item, err := svc.UpdateSubscriptionOverrides(c.Request.Context(), actorFromContext(c), c.Param("id"), body.Overrides, ifMatch)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, item)
+	})
+	subs.GET("/:id/scripts", func(c *gin.Context) {
+		items, err := svc.ListSubscriptionScripts(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, items)
+	})
+	subs.POST("/:id/scripts/lock", func(c *gin.Context) {
+		var body struct {
+			ScriptName  string `json:"scriptName"`
+			OriginalURL string `json:"originalUrl"`
+			LockAll     bool   `json:"lockAll"`
+		}
+		if !decodeStrictJSON(c, &body) {
+			return
+		}
+		if body.LockAll {
+			locks, err := svc.LockAllSubscriptionScripts(c.Request.Context(), actorFromContext(c), c.Param("id"))
+			if err != nil {
+				writeServiceError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, locks)
+			return
+		}
+		if strings.TrimSpace(body.OriginalURL) == "" {
+			writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "originalUrl is required when lockAll is false")
+			return
+		}
+		rec, err := svc.LockSubscriptionScript(c.Request.Context(), actorFromContext(c), c.Param("id"), body.ScriptName, body.OriginalURL)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, rec)
+	})
+	subs.DELETE("/:id/scripts/:lockId", func(c *gin.Context) {
+		if err := svc.UnlockSubscriptionScript(c.Request.Context(), actorFromContext(c), c.Param("id"), c.Param("lockId")); err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	})
 	subs.POST("/:id/previews", func(c *gin.Context) {
 		preview, err := svc.CreatePreview(c.Request.Context(), actorFromContext(c), c.Param("id"))
 		if err != nil {
@@ -580,6 +655,35 @@ func registerReleaseRoutes(api *gin.RouterGroup, svc *release.Service, authSvc *
 		c.JSON(http.StatusOK, rec)
 	})
 
+	api.GET("/notifications", func(c *gin.Context) {
+		view, err := svc.GetNotificationConfig(c.Request.Context())
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, view)
+	})
+	api.PUT("/notifications", func(c *gin.Context) {
+		var body release.UpdateNotificationConfigRequest
+		if !decodeStrictJSON(c, &body) {
+			return
+		}
+		view, err := svc.UpdateNotificationConfig(c.Request.Context(), actorFromContext(c), body)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, view)
+	})
+	api.POST("/notifications/test", func(c *gin.Context) {
+		results, err := svc.TestNotification(c.Request.Context(), actorFromContext(c))
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, results)
+	})
+
 	api.GET("/audit-events", func(c *gin.Context) {
 		limit, offset, ok := readPaginationQuery(c, 100, 200)
 		if !ok {
@@ -664,6 +768,61 @@ func handleSubscriptionDownload(c *gin.Context, svc *release.Service) {
 		return
 	}
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", result.Artifact)
+}
+
+func handleScriptAssetDownload(c *gin.Context, svc *release.Service) {
+	if svc == nil {
+		writeError(c, http.StatusNotFound, "NOT_FOUND", "subscription service is not configured")
+		return
+	}
+	file := c.Param("file")
+	if !strings.HasSuffix(file, ".js") {
+		writeError(c, http.StatusNotFound, "ASSET_NOT_FOUND", "脚本资源地址无效")
+		return
+	}
+	sha := strings.TrimSuffix(file, ".js")
+	result, err := svc.DownloadScriptAsset(c.Request.Context(), c.Param("token"), sha, c.GetHeader("If-None-Match"))
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	c.Header("ETag", result.ETag)
+	c.Header("Cache-Control", "private, max-age=31536000, immutable")
+	c.Header("X-Content-Type-Options", "nosniff")
+	if result.NotModified {
+		c.Status(http.StatusNotModified)
+		return
+	}
+	c.Data(http.StatusOK, "application/javascript; charset=utf-8", result.Artifact)
+}
+
+func registerMCPRoutes(api *gin.RouterGroup, mcpSrv *mcp.Server) {
+	api.POST("/mcp", func(c *gin.Context) {
+		raw, err := io.ReadAll(io.LimitReader(c.Request.Body, 4*1024*1024))
+		if err != nil {
+			writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "failed to read MCP request body")
+			return
+		}
+		scopes := []string{
+			string(auth.ScopeRead),
+			string(auth.ScopeWriteDraft),
+			string(auth.ScopePublish),
+			string(auth.ScopeRollback),
+		}
+		if kind, _ := c.Get(authKindKey); kind == "api" {
+			if tokScopes, ok := c.Get(tokenScopesKey); ok {
+				if cast, ok := tokScopes.([]string); ok {
+					scopes = cast
+				}
+			}
+		}
+		respBytes, isNotif := mcpSrv.HandleRequest(c.Request.Context(), raw, actorFromContext(c), scopes)
+		if isNotif || len(respBytes) == 0 {
+			c.Status(http.StatusNoContent)
+			return
+		}
+		c.Data(http.StatusOK, "application/json; charset=utf-8", respBytes)
+	})
 }
 
 func registerUnattendedRoutes(api *gin.RouterGroup, svc UnattendedService) {

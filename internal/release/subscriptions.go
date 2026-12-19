@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"modora.local/server/internal/auth"
+	"modora.local/server/internal/notify"
 	"modora.local/server/internal/surge"
 )
 
@@ -33,26 +34,43 @@ type subscriptionRow struct {
 	LastPublishedAt     sql.NullString
 	LastDownloadedAt    sql.NullString
 	ManualDraft         bool
+	Overrides           []surge.OverrideRule
 }
 
 const subscriptionSelectQuery = `
 SELECT id, slug, name, platform, core_version, draft_revision, COALESCE(active_release_id, ''),
        auto_publish_policy, created_at, updated_at, COALESCE(last_upstream_check_at, ''),
-       last_published_at, last_downloaded_at, manual_draft
+       last_published_at, last_downloaded_at, manual_draft, COALESCE(encrypted_overrides, x'')
 FROM subscriptions`
 
-func scanSubscriptionRow(scanner interface{ Scan(dest ...any) error }) (subscriptionRow, error) {
+func (s *Service) scanSubscriptionRow(scanner interface{ Scan(dest ...any) error }) (subscriptionRow, error) {
 	var row subscriptionRow
 	var manualDraft int
+	var encryptedOverrides []byte
 	err := scanner.Scan(
 		&row.ID, &row.Slug, &row.Name, &row.Platform, &row.CoreVersion, &row.DraftRevision, &row.ActiveReleaseID,
 		&row.AutoPublishPolicy, &row.CreatedAt, &row.UpdatedAt, &row.LastUpstreamCheckAt,
-		&row.LastPublishedAt, &row.LastDownloadedAt, &manualDraft,
+		&row.LastPublishedAt, &row.LastDownloadedAt, &manualDraft, &encryptedOverrides,
 	)
 	if err != nil {
 		return subscriptionRow{}, err
 	}
 	row.ManualDraft = manualDraft == 1
+	row.Overrides = []surge.OverrideRule{}
+	if len(encryptedOverrides) > 0 {
+		plain, decErr := s.decrypt(encryptedOverrides)
+		if decErr != nil {
+			return subscriptionRow{}, fmt.Errorf("decrypt subscription overrides: %w", decErr)
+		}
+		if len(plain) > 0 {
+			if err := json.Unmarshal(plain, &row.Overrides); err != nil {
+				return subscriptionRow{}, fmt.Errorf("decode subscription overrides: %w", err)
+			}
+		}
+	}
+	if row.Overrides == nil {
+		row.Overrides = []surge.OverrideRule{}
+	}
 	return row, nil
 }
 
@@ -61,7 +79,7 @@ func (s *Service) loadSubscriptionRow(ctx context.Context, id string) (subscript
 }
 
 func (s *Service) loadSubscriptionRowWith(ctx context.Context, q dbQueryer, id string) (subscriptionRow, error) {
-	row, err := scanSubscriptionRow(q.QueryRowContext(ctx, subscriptionSelectQuery+` WHERE id = ?`, id))
+	row, err := s.scanSubscriptionRow(q.QueryRowContext(ctx, subscriptionSelectQuery+` WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return subscriptionRow{}, notFound("SUBSCRIPTION_NOT_FOUND", "未找到订阅 "+id)
 	}
@@ -162,6 +180,8 @@ type inputDigestPayload struct {
 	DraftRevision   int                        `json:"draftRevision"`
 	PolicyAllowlist []string                   `json:"policyAllowlist"`
 	Snapshot        []ReleaseInputSnapshotItem `json:"snapshot"`
+	Overrides       []surge.OverrideRule       `json:"overrides,omitempty"`
+	LockedScripts   []string                   `json:"lockedScripts,omitempty"`
 }
 
 type previewInputs struct {
@@ -169,6 +189,7 @@ type previewInputs struct {
 	active         *ReleaseRecord
 	snapshot       []ReleaseInputSnapshotItem
 	compileModules []surge.ModuleInput
+	lockedScripts  map[string]string
 }
 
 func (s *Service) loadPreviewInputsWith(ctx context.Context, q dbQueryer, sub subscriptionRow) (previewInputs, error) {
@@ -179,6 +200,10 @@ func (s *Service) loadPreviewInputsWith(ctx context.Context, q dbQueryer, sub su
 	policy, err := s.getPolicyAllowlistWith(ctx, q)
 	if err != nil {
 		return previewInputs{}, internalError(err)
+	}
+	lockedScripts, _, err := s.loadLockedScriptMapWith(ctx, q, sub.ID)
+	if err != nil {
+		return previewInputs{}, err
 	}
 	var active *ReleaseRecord
 	if sub.ActiveReleaseID != "" {
@@ -248,6 +273,7 @@ func (s *Service) loadPreviewInputsWith(ctx context.Context, q dbQueryer, sub su
 		active:         active,
 		snapshot:       snapshot,
 		compileModules: compileModules,
+		lockedScripts:  lockedScripts,
 	}, nil
 }
 
@@ -271,6 +297,8 @@ func (s *Service) buildPreviewFromInputs(sub subscriptionRow, inputs previewInpu
 		CoreVersion:      sub.CoreVersion,
 		Modules:          compileModules,
 		KnownPolicies:    policy,
+		Overrides:        sub.Overrides,
+		LockedScripts:    inputs.lockedScripts,
 	})
 	if err != nil {
 		return previewData{}, internalError(err)
@@ -423,16 +451,34 @@ func (s *Service) buildPreviewFromInputs(sub subscriptionRow, inputs previewInpu
 		}
 	}
 
+	lockedKeys := make([]string, 0, len(inputs.lockedScripts))
+	for origURL, pinnedURL := range inputs.lockedScripts {
+		lockedKeys = append(lockedKeys, origURL+"="+pinnedURL)
+	}
+	sort.Strings(lockedKeys)
+	overridesPayload := sub.Overrides
+	if len(overridesPayload) == 0 {
+		overridesPayload = nil
+	}
+	if len(lockedKeys) == 0 {
+		lockedKeys = nil
+	}
 	digestRaw, _ := json.Marshal(inputDigestPayload{
 		SubscriptionID:  sub.ID,
 		Name:            sub.Name,
 		DraftRevision:   sub.DraftRevision,
 		PolicyAllowlist: policy,
 		Snapshot:        snapshot,
+		Overrides:       overridesPayload,
+		LockedScripts:   lockedKeys,
 	})
 	inputDigest := sha256Hex(digestRaw)
 	if previewID == "" {
 		previewID = "prev_" + inputDigest[:12]
+	}
+	overrideHits := result.OverrideHits
+	if overrideHits == nil {
+		overrideHits = []surge.OverrideHit{}
 	}
 	expiresAt := now.Add(15 * time.Minute)
 	preview := SubscriptionPreview{
@@ -446,6 +492,7 @@ func (s *Service) buildPreviewFromInputs(sub subscriptionRow, inputs previewInpu
 		ChangeSummary:       changeSummary,
 		Diagnostics:         diagnostics,
 		Risks:               risks,
+		OverrideHits:        overrideHits,
 		UnchangedFromActive: active != nil && active.SHA256 == artifactDigest,
 		Blocked:             hasBlocking,
 		ExpiresAt:           formatTime(expiresAt),
@@ -534,6 +581,42 @@ func (s *Service) hydrateSubscriptionWith(ctx context.Context, q dbQueryer, row 
 		return Subscription{}, err
 	}
 	hasPending := row.ActiveReleaseID == "" || compiled.preview.Blocked || !compiled.preview.UnchangedFromActive
+	blockingCount := 0
+	for _, d := range compiled.preview.Diagnostics {
+		if d.Severity == string(surge.SeverityError) {
+			blockingCount++
+		}
+	}
+	overrides := row.Overrides
+	if overrides == nil {
+		overrides = []surge.OverrideRule{}
+	}
+	sensByInstance := make(map[string]map[string]bool, len(inputs.compileModules))
+	for _, cm := range inputs.compileModules {
+		if len(cm.SensitiveArgs) == 0 {
+			continue
+		}
+		m := make(map[string]bool, len(cm.SensitiveArgs))
+		for _, sName := range cm.SensitiveArgs {
+			m[sName] = true
+		}
+		sensByInstance[cm.InstanceID] = m
+	}
+	for i := range members {
+		sens := sensByInstance[members[i].InstanceID]
+		if len(sens) == 0 || len(members[i].Overrides) == 0 {
+			continue
+		}
+		masked := make(map[string]string, len(members[i].Overrides))
+		for k, v := range members[i].Overrides {
+			if sens[k] && v != "" {
+				masked[k] = sensitiveMask
+			} else {
+				masked[k] = v
+			}
+		}
+		members[i].Overrides = masked
+	}
 	sub := Subscription{
 		ID:                  row.ID,
 		Slug:                row.Slug,
@@ -545,10 +628,13 @@ func (s *Service) hydrateSubscriptionWith(ctx context.Context, q dbQueryer, row 
 		TokenMask:           mask,
 		DownloadURLPreview:  "/sub/" + mask + "/" + row.Slug + ".sgmodule",
 		Members:             members,
+		Overrides:           overrides,
 		LastUpstreamCheckAt: normalizeTime(firstNonEmpty(row.LastUpstreamCheckAt, row.CreatedAt)),
 		LastPublishedAt:     stringPtrified(row.LastPublishedAt),
 		LastDownloadedAt:    stringPtrified(row.LastDownloadedAt),
 		HasPendingDraft:     hasPending,
+		ManualDraft:         row.ManualDraft,
+		BlockingErrorCount:  blockingCount,
 		CreatedAt:           normalizeTime(row.CreatedAt),
 		UpdatedAt:           normalizeTime(row.UpdatedAt),
 	}
@@ -663,8 +749,8 @@ func (s *Service) CreateSubscription(ctx context.Context, actor, name, slug, pla
 	if platform == "" {
 		platform = "ios"
 	}
-	if platform != "ios" && platform != "macos" {
-		return CreateSubscriptionResponse{}, badRequest("INVALID_PLATFORM", "platform must be ios or macos")
+	if platform != "ios" && platform != "macos" && platform != "tvos" {
+		return CreateSubscriptionResponse{}, badRequest("INVALID_PLATFORM", "platform must be ios, macos, or tvos")
 	}
 	coreVersion = strings.TrimSpace(coreVersion)
 	if coreVersion == "" {
@@ -731,8 +817,8 @@ func (s *Service) UpdateSubscription(ctx context.Context, actor, id string, name
 	if err != nil {
 		return Subscription{}, err
 	}
-	if platform != nil && *platform != "ios" && *platform != "macos" {
-		return Subscription{}, badRequest("INVALID_PLATFORM", "platform must be ios or macos")
+	if platform != nil && *platform != "ios" && *platform != "macos" && *platform != "tvos" {
+		return Subscription{}, badRequest("INVALID_PLATFORM", "platform must be ios, macos, or tvos")
 	}
 	if autoPolicy != nil && !validAutoPolicy(*autoPolicy) {
 		return Subscription{}, badRequest("INVALID_AUTO_PUBLISH_POLICY", "autoPublishPolicy must be manual, safe, or paused")
@@ -790,6 +876,14 @@ func (s *Service) UpdateSubscriptionMembers(ctx context.Context, actor, id strin
 			Message: fmt.Sprintf("草稿版本冲突（期望 rev.%d，当前 rev.%d），请刷新后重试。", ifMatchRevision, row.DraftRevision),
 		}
 	}
+	existingMembers, err := s.loadMembers(ctx, id)
+	if err != nil {
+		return Subscription{}, err
+	}
+	existingOverrides := make(map[string]map[string]string, len(existingMembers))
+	for _, em := range existingMembers {
+		existingOverrides[em.InstanceID] = em.Overrides
+	}
 	seen := map[string]bool{}
 	normalized := make([]SubscriptionMember, 0, len(members))
 	for i, member := range members {
@@ -805,10 +899,21 @@ func (s *Service) UpdateSubscriptionMembers(ctx context.Context, actor, id strin
 		for _, def := range parseArgumentDefs(moduleRow.AcceptedArgsJSON) {
 			declaredArgs[def.Name] = true
 		}
+		sensitiveSet := make(map[string]bool)
+		var sensList []string
+		_ = json.Unmarshal([]byte(moduleRow.SensitiveJSON), &sensList)
+		for _, sName := range sensList {
+			sensitiveSet[sName] = true
+		}
 		overrides := make(map[string]string, len(member.Overrides))
 		for k, v := range member.Overrides {
 			if !declaredArgs[k] {
 				return Subscription{}, badRequest("UNKNOWN_ARGUMENT", "未知参数「"+k+"」")
+			}
+			if v == sensitiveMask && sensitiveSet[k] {
+				if prevOv, ok := existingOverrides[member.InstanceID][k]; ok {
+					v = prevOv
+				}
 			}
 			if strings.ContainsAny(v, "\r\n\x00") {
 				return Subscription{}, unprocessable("INVALID_ARG_VALUE", "参数「"+k+"」包含非法换行符或 NUL 字符")
@@ -849,6 +954,64 @@ VALUES (?, ?, ?, ?, ?, 1)`,
 	}
 	if err := s.recordAuditWith(ctx, tx, actor, "subscription.members_put", "subscription", id, row.Name, "success",
 		fmt.Sprintf("更新成员排序与关联（共 %d 个成员）", len(normalized))); err != nil {
+		return Subscription{}, internalError(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Subscription{}, internalError(err)
+	}
+	return s.GetSubscription(ctx, id)
+}
+
+// UpdateSubscriptionOverrides validates and replaces subscription-local override rules.
+func (s *Service) UpdateSubscriptionOverrides(ctx context.Context, actor, id string, overrides []surge.OverrideRule, ifMatchRevision int) (Subscription, error) {
+	row, err := s.loadSubscriptionRow(ctx, id)
+	if err != nil {
+		return Subscription{}, err
+	}
+	if row.DraftRevision != ifMatchRevision {
+		return Subscription{}, &Error{
+			Status:  http.StatusPreconditionFailed,
+			Code:    "PRECONDITION_FAILED",
+			Message: fmt.Sprintf("草稿版本冲突（期望 rev.%d，当前 rev.%d），请刷新后重试。", ifMatchRevision, row.DraftRevision),
+		}
+	}
+	normalized := make([]surge.OverrideRule, 0, len(overrides))
+	seenID := make(map[string]bool, len(overrides))
+	for _, ov := range overrides {
+		ov.ID = strings.TrimSpace(ov.ID)
+		if ov.ID == "" || seenID[ov.ID] {
+			ov.ID = newID("ov_", 4)
+		}
+		seenID[ov.ID] = true
+		ov.Section = strings.TrimSpace(ov.Section)
+		ov.Action = strings.TrimSpace(ov.Action)
+		ov.MatchType = strings.TrimSpace(ov.MatchType)
+		ov.Comment = strings.TrimSpace(ov.Comment)
+		if code, msg := surge.ValidateOverrideRule(ov); code != "" {
+			return Subscription{}, unprocessable(code, msg)
+		}
+		normalized = append(normalized, ov)
+	}
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return Subscription{}, internalError(err)
+	}
+	encrypted, err := s.encrypt(encoded)
+	if err != nil {
+		return Subscription{}, internalError(err)
+	}
+	now := formatTime(s.now())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Subscription{}, internalError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `UPDATE subscriptions SET encrypted_overrides = ?, draft_revision = draft_revision + 1, manual_draft = 1, updated_at = ? WHERE id = ?`,
+		encrypted, now, id); err != nil {
+		return Subscription{}, internalError(err)
+	}
+	if err := s.recordAuditWith(ctx, tx, actor, "subscription.overrides_put", "subscription", id, row.Name, "success",
+		fmt.Sprintf("更新本地覆写规则（共 %d 条）", len(normalized))); err != nil {
 		return Subscription{}, internalError(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -933,14 +1096,15 @@ func (s *Service) CreatePreview(ctx context.Context, actor, subscriptionID strin
 	diffJSON, _ := json.Marshal(data.preview.DiffLines)
 	summaryJSON, _ := json.Marshal(data.preview.ChangeSummary)
 	risksJSON, _ := json.Marshal(data.preview.Risks)
+	hitsJSON, _ := json.Marshal(data.preview.OverrideHits)
 	if _, err := s.db.ExecContext(ctx, `
 INSERT INTO previews (id, subscription_id, input_digest, artifact_digest, diagnostics_json, diff_json,
   encrypted_artifact, key_version, expires_at, created_by, created_at,
-  change_summary_json, risks_json, blocked, unchanged_from_active)
-VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+  change_summary_json, risks_json, override_hits_json, blocked, unchanged_from_active)
+VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		previewID, subscriptionID, data.preview.InputDigest, data.preview.ArtifactDigest,
 		string(diagnosticsJSON), string(diffJSON), encryptedArtifact, formatTime(data.expiresAt), actor, formatTime(now),
-		string(summaryJSON), string(risksJSON), boolToInt(data.preview.Blocked), boolToInt(data.preview.UnchangedFromActive)); err != nil {
+		string(summaryJSON), string(risksJSON), string(hitsJSON), boolToInt(data.preview.Blocked), boolToInt(data.preview.UnchangedFromActive)); err != nil {
 		return SubscriptionPreview{}, internalError(err)
 	}
 	_ = s.recordAudit(ctx, actor, "subscription.preview", "subscription", subscriptionID, row.Name, "success", "生成发布预览")
@@ -958,6 +1122,7 @@ type storedPreview struct {
 	ExpiresAt      time.Time
 	ChangeSummary  PreviewChangeSummary
 	Risks          []RiskItem
+	OverrideHits   []surge.OverrideHit
 	Blocked        bool
 	Unchanged      bool
 	CreatedAt      string
@@ -969,14 +1134,14 @@ func (s *Service) loadStoredPreview(ctx context.Context, previewID, subscription
 
 func (s *Service) loadStoredPreviewWith(ctx context.Context, q dbQueryer, previewID, subscriptionID string) (storedPreview, error) {
 	var p storedPreview
-	var diagnosticsJSON, diffJSON, summaryJSON, risksJSON, expiresRaw, createdAt string
+	var diagnosticsJSON, diffJSON, summaryJSON, risksJSON, hitsJSON, expiresRaw, createdAt string
 	var blocked, unchanged int
 	err := q.QueryRowContext(ctx, `
 SELECT id, subscription_id, input_digest, artifact_digest, diagnostics_json, diff_json, encrypted_artifact,
-       expires_at, change_summary_json, risks_json, blocked, unchanged_from_active, created_at
+       expires_at, change_summary_json, risks_json, COALESCE(override_hits_json, '[]'), blocked, unchanged_from_active, created_at
 FROM previews WHERE id = ? AND subscription_id = ?`, previewID, subscriptionID).Scan(
 		&p.ID, &p.SubscriptionID, &p.InputDigest, &p.ArtifactDigest, &diagnosticsJSON, &diffJSON, &p.Encrypted,
-		&expiresRaw, &summaryJSON, &risksJSON, &blocked, &unchanged, &createdAt)
+		&expiresRaw, &summaryJSON, &risksJSON, &hitsJSON, &blocked, &unchanged, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storedPreview{}, conflict("PREVIEW_NOT_FOUND", "预览记录不存在或已失效，请重新生成预览")
 	}
@@ -992,6 +1157,7 @@ FROM previews WHERE id = ? AND subscription_id = ?`, previewID, subscriptionID).
 	_ = json.Unmarshal([]byte(diffJSON), &p.DiffLines)
 	_ = json.Unmarshal([]byte(summaryJSON), &p.ChangeSummary)
 	_ = json.Unmarshal([]byte(risksJSON), &p.Risks)
+	_ = json.Unmarshal([]byte(hitsJSON), &p.OverrideHits)
 	if p.Diagnostics == nil {
 		p.Diagnostics = []DiagnosticItem{}
 	}
@@ -1000,6 +1166,9 @@ FROM previews WHERE id = ? AND subscription_id = ?`, previewID, subscriptionID).
 	}
 	if p.Risks == nil {
 		p.Risks = []RiskItem{}
+	}
+	if p.OverrideHits == nil {
+		p.OverrideHits = []surge.OverrideHit{}
 	}
 	p.Blocked = blocked == 1
 	p.Unchanged = unchanged == 1
@@ -1138,6 +1307,9 @@ VALUES (?, ?, ?, ?, ?, 1, ?, ?, 0, ?, NULL, ?)`,
 	s.cacheIdempotencyWith(ctx, tx, scope, req.IdempotencyKey, resp)
 	if err := tx.Commit(); err != nil {
 		return PublishResponse{}, internalError(err)
+	}
+	if actor != "unattended" {
+		s.dispatchNotification(notify.EventPublish, "订阅已发布", fmt.Sprintf("%s 已发布第 %d 版", row.Name, seq))
 	}
 	return resp, nil
 }
@@ -1415,6 +1587,7 @@ UPDATE subscriptions SET active_release_id = ?, auto_publish_policy = 'paused', 
 	if err := tx.Commit(); err != nil {
 		return RollbackResponse{}, internalError(err)
 	}
+	s.dispatchNotification(notify.EventRollback, "订阅已回滚", fmt.Sprintf("%s 已从第 %d 版回滚为第 %d 版，并暂停自动发布", row.Name, target.Seq, seq))
 	sub, err := s.GetSubscription(ctx, subscriptionID)
 	if err != nil {
 		return RollbackResponse{}, err

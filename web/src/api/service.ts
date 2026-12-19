@@ -7,11 +7,33 @@ import type {
   BatchImportLineResult,
   MetaStatus,
   ModuleInstance,
+  NotificationChannelResult,
+  NotificationConfig,
+  OverrideRule,
+  ReadyzStatus,
   ReleaseRecord,
+  ScriptLockRecord,
   Subscription,
   SubscriptionMember,
   SubscriptionPreview,
+  SubscriptionScriptView,
+  UnattendedRun,
+  UnattendedRunDetail,
+  UnattendedStatus,
 } from '../types/domain'
+
+export interface UpdateNotificationConfigRequest {
+  enabled: boolean
+  barkUrl?: string
+  webhookUrl?: string
+  events: string[]
+}
+
+export interface LockScriptRequest {
+  scriptName?: string
+  originalUrl?: string
+  lockAll?: boolean
+}
 
 export interface ImportTextRequest {
   kind: 'text' | 'file'
@@ -34,7 +56,7 @@ export interface PatchModuleArgumentsResponse {
 export interface CreateSubscriptionRequest {
   name: string
   slug: string
-  platform: 'ios' | 'macos'
+  platform: 'ios' | 'macos' | 'tvos'
   coreVersion: string
   autoPublishPolicy: AutoPublishPolicy
 }
@@ -78,6 +100,7 @@ export interface ModoraApi {
   readonly mode: 'mock' | 'http'
 
   getMetaStatus(): Promise<MetaStatus>
+  getReadyzStatus(): Promise<ReadyzStatus | null>
   getSession(): Promise<{ authenticated: boolean }>
   login(password: string): Promise<{ authenticated: boolean }>
   logout(): Promise<void>
@@ -91,7 +114,7 @@ export interface ModoraApi {
   duplicateInstance(sourceModuleId: string, alias: string): Promise<ModuleInstance>
 
   checkModuleUpdates(id: string): Promise<ModuleInstance>
-  checkAllUpdates(): Promise<{ checked: number; withUpdates: number }>
+  checkAllUpdates(): Promise<{ checked: number; withUpdates: number; failed?: number }>
   acceptModuleCandidate(id: string): Promise<ModuleInstance>
   dismissModuleCandidate(id: string): Promise<ModuleInstance>
 
@@ -103,7 +126,12 @@ export interface ModoraApi {
   createSubscription(req: CreateSubscriptionRequest): Promise<CreateSubscriptionResponse>
   updateSubscription(
     id: string,
-    patch: { name?: string; platform?: 'ios' | 'macos'; coreVersion?: string; autoPublishPolicy?: AutoPublishPolicy },
+    patch: {
+      name?: string
+      platform?: 'ios' | 'macos' | 'tvos'
+      coreVersion?: string
+      autoPublishPolicy?: AutoPublishPolicy
+    },
   ): Promise<Subscription>
   rotateSubscriptionToken(id: string): Promise<RotateTokenResponse>
   updateSubscriptionMembers(
@@ -111,6 +139,17 @@ export interface ModoraApi {
     members: SubscriptionMember[],
     ifMatchRevision: number,
   ): Promise<Subscription>
+  updateSubscriptionOverrides(
+    id: string,
+    overrides: OverrideRule[],
+    ifMatchRevision: number,
+  ): Promise<Subscription>
+  listSubscriptionScripts(id: string): Promise<SubscriptionScriptView[]>
+  lockSubscriptionScript(
+    id: string,
+    req: LockScriptRequest,
+  ): Promise<ScriptLockRecord | ScriptLockRecord[]>
+  unlockSubscriptionScript(id: string, lockId: string): Promise<void>
 
   createPreview(subscriptionId: string): Promise<SubscriptionPreview>
   publishRelease(subscriptionId: string, req: PublishReleaseRequest): Promise<PublishReleaseResponse>
@@ -127,5 +166,13 @@ export interface ModoraApi {
   createApiToken(req: CreateApiTokenRequest): Promise<CreateApiTokenResponse>
   revokeApiToken(id: string): Promise<ApiTokenRecord>
   listAuditEvents(): Promise<AuditEventRecord[]>
+  getUnattendedStatus(): Promise<UnattendedStatus>
+  setUnattendedEnabled(enabled: boolean): Promise<UnattendedStatus>
+  listUnattendedRuns(limit?: number): Promise<UnattendedRun[]>
+  triggerUnattendedRun(): Promise<UnattendedRun>
+  getUnattendedRun(id: string): Promise<UnattendedRunDetail>
+  getNotificationConfig(): Promise<NotificationConfig>
+  updateNotificationConfig(req: UpdateNotificationConfigRequest): Promise<NotificationConfig>
+  testNotification(): Promise<NotificationChannelResult[]>
   resetDemoData(): Promise<void>
 }

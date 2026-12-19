@@ -13,9 +13,32 @@ import (
 
 	"modora.local/server/internal/fetch"
 	"modora.local/server/internal/jobs"
+	"modora.local/server/internal/notify"
 	"modora.local/server/internal/surge"
 	"modora.local/server/internal/unattended"
 )
+
+const sensitiveMask = "••••••••"
+
+func maskSensitiveModule(mod ModuleInstance) ModuleInstance {
+	if len(mod.SensitiveArgs) == 0 || len(mod.CustomValues) == 0 {
+		return mod
+	}
+	sens := make(map[string]bool, len(mod.SensitiveArgs))
+	for _, name := range mod.SensitiveArgs {
+		sens[name] = true
+	}
+	masked := make(map[string]string, len(mod.CustomValues))
+	for k, v := range mod.CustomValues {
+		if sens[k] && v != "" {
+			masked[k] = sensitiveMask
+		} else {
+			masked[k] = v
+		}
+	}
+	mod.CustomValues = masked
+	return mod
+}
 
 type moduleMetadata struct {
 	Name          string `json:"name"`
@@ -274,13 +297,17 @@ func (s *Service) hydrateModuleWith(ctx context.Context, q dbQueryer, row module
 	return inst, nil
 }
 
-// GetModule returns an active module instance.
+// GetModule returns an active module instance with sensitive values masked.
 func (s *Service) GetModule(ctx context.Context, id string) (ModuleInstance, error) {
 	row, err := s.loadModuleRow(ctx, id, true)
 	if err != nil {
 		return ModuleInstance{}, err
 	}
-	return s.hydrateModule(ctx, row)
+	mod, err := s.hydrateModule(ctx, row)
+	if err != nil {
+		return ModuleInstance{}, err
+	}
+	return maskSensitiveModule(mod), nil
 }
 
 // ModuleFilter constrains module instance listing and pagination.
@@ -821,7 +848,7 @@ func (s *Service) GetModuleArguments(ctx context.Context, id string) ([]Argument
 		if customVal, ok := custom[def.Name]; ok {
 			val := customVal
 			if view.IsSensitive && val != "" {
-				val = "••••••••"
+				val = sensitiveMask
 			}
 			view.CustomValue = &val
 			view.HasCustomValue = true
@@ -831,7 +858,7 @@ func (s *Service) GetModuleArguments(ctx context.Context, id string) ([]Argument
 		} else if def.HasDefault && def.DefaultValue != nil {
 			effective := *def.DefaultValue
 			if view.IsSensitive && effective != "" {
-				effective = "••••••••"
+				effective = sensitiveMask
 			}
 			view.EffectiveValue = &effective
 			view.Source = "default"
@@ -888,6 +915,14 @@ func (s *Service) PatchModuleArguments(ctx context.Context, actor, id string, re
 		}
 	}
 	sensitiveJSON, _ := json.Marshal(sensitiveList)
+	existingValues, err := s.loadCustomValues(ctx, id)
+	if err != nil {
+		return PatchArgumentsResponse{}, err
+	}
+	sensitiveSet := make(map[string]bool, len(sensitiveList))
+	for _, sens := range sensitiveList {
+		sensitiveSet[sens] = true
+	}
 	now := formatTime(s.now())
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -896,6 +931,11 @@ func (s *Service) PatchModuleArguments(ctx context.Context, actor, id string, re
 	}
 	defer func() { _ = tx.Rollback() }()
 	for name, value := range req.Set {
+		if value == sensitiveMask && sensitiveSet[name] {
+			if existingVal, ok := existingValues[name]; ok {
+				value = existingVal
+			}
+		}
 		encrypted, err := s.encryptString(value)
 		if err != nil {
 			return PatchArgumentsResponse{}, internalError(err)
@@ -1105,6 +1145,7 @@ UPDATE sources SET candidate_version_id = ?, etag = ?, last_modified = ?, checke
 	}
 	_, _ = s.touchSubscriptionsForSource(ctx, s.db, sourceID, now, false, false)
 	_ = s.recordAudit(ctx, actor, "source.candidate_detected", "source", sourceID, maskSourceURL(rawURL), "success", summary)
+	s.dispatchNotification(notify.EventCandidateDetected, "检测到模块新版本", maskSourceURL(rawURL)+"："+summary)
 	return sourceCheckOutcome{
 		Candidate: &CandidateUpdate{
 			VersionID:  versionID,

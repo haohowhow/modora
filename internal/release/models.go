@@ -2,6 +2,8 @@
 // rollback, module/source persistence, and subscription management.
 package release
 
+import "modora.local/server/internal/surge"
+
 // ArgumentDef describes a declared module argument for API responses/storage.
 type ArgumentDef struct {
 	Name               string  `json:"name"`
@@ -83,10 +85,13 @@ type Subscription struct {
 	TokenMask           string               `json:"tokenMask"`
 	DownloadURLPreview  string               `json:"downloadUrlPreview"`
 	Members             []SubscriptionMember `json:"members"`
+	Overrides           []surge.OverrideRule `json:"overrides"`
 	LastUpstreamCheckAt string               `json:"lastUpstreamCheckAt"`
 	LastPublishedAt     *string              `json:"lastPublishedAt"`
 	LastDownloadedAt    *string              `json:"lastDownloadedAt"`
 	HasPendingDraft     bool                 `json:"hasPendingDraft"`
+	ManualDraft         bool                 `json:"manualDraft"`
+	BlockingErrorCount  int                  `json:"blockingErrorCount"`
 	CreatedAt           string               `json:"createdAt"`
 	UpdatedAt           string               `json:"updatedAt"`
 }
@@ -154,6 +159,7 @@ type SubscriptionPreview struct {
 	ChangeSummary       PreviewChangeSummary `json:"changeSummary"`
 	Diagnostics         []DiagnosticItem     `json:"diagnostics"`
 	Risks               []RiskItem           `json:"risks"`
+	OverrideHits        []surge.OverrideHit  `json:"overrideHits"`
 	UnchangedFromActive bool                 `json:"unchangedFromActive"`
 	Blocked             bool                 `json:"blocked"`
 	ExpiresAt           string               `json:"expiresAt"`
@@ -277,4 +283,50 @@ type ImportTextRequest struct {
 	Alias       string `json:"alias"`
 	SourceLabel string `json:"sourceLabel"`
 	RawContent  string `json:"rawContent"`
+}
+
+// ScriptLockRecord describes a pinned external script snapshot for a subscription.
+type ScriptLockRecord struct {
+	ID             string `json:"id"`
+	SubscriptionID string `json:"subscriptionId"`
+	ScriptName     string `json:"scriptName"`
+	OriginalURL    string `json:"originalUrl"`
+	SnapshotID     string `json:"snapshotId"`
+	SHA256         string `json:"sha256"`
+	PinnedURL      string `json:"pinnedUrl"`
+	SizeBytes      int    `json:"sizeBytes"`
+	LockedBy       string `json:"lockedBy"`
+	LockedAt       string `json:"lockedAt"`
+}
+
+// SubscriptionScriptView joins a draft's script references with any active lock.
+type SubscriptionScriptView struct {
+	ScriptName    string `json:"scriptName"`
+	OriginalURL   string `json:"originalUrl"`
+	InstanceID    string `json:"instanceId"`
+	InstanceAlias string `json:"instanceAlias"`
+	Locked        bool   `json:"locked"`
+	LockID        string `json:"lockId,omitempty"`
+	SHA256        string `json:"sha256,omitempty"`
+	PinnedURL     string `json:"pinnedUrl,omitempty"`
+	SizeBytes     int    `json:"sizeBytes,omitempty"`
+	LockedAt      string `json:"lockedAt,omitempty"`
+}
+
+// NotificationConfigView exposes notification settings with destination URLs masked.
+type NotificationConfigView struct {
+	Enabled           bool     `json:"enabled"`
+	BarkURL           string   `json:"barkUrl"`
+	BarkConfigured    bool     `json:"barkConfigured"`
+	WebhookURL        string   `json:"webhookUrl"`
+	WebhookConfigured bool     `json:"webhookConfigured"`
+	Events            []string `json:"events"`
+}
+
+// UpdateNotificationConfigRequest updates encrypted notification settings.
+type UpdateNotificationConfigRequest struct {
+	Enabled    bool     `json:"enabled"`
+	BarkURL    *string  `json:"barkUrl,omitempty"`
+	WebhookURL *string  `json:"webhookUrl,omitempty"`
+	Events     []string `json:"events"`
 }

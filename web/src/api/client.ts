@@ -1,3 +1,5 @@
+import type { ReadyzStatus } from '../types/domain'
+
 export interface BackendMeta {
   name: string
   version: string
@@ -39,4 +41,13 @@ export async function fetchBackendMeta(fetcher: typeof fetch = fetch): Promise<B
     throw new Error(`failed to load backend meta: HTTP ${res.status}`)
   }
   return (await res.json()) as BackendMeta
+}
+
+export async function fetchBackendReadyz(fetcher: typeof fetch = fetch): Promise<ReadyzStatus> {
+  const res = await fetcher('/readyz', {
+    headers: {
+      Accept: 'application/json',
+    },
+  })
+  return (await res.json()) as ReadyzStatus
 }

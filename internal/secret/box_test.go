@@ -57,3 +57,31 @@ func TestLoadKeyFileHexAndRaw(t *testing.T) {
 		t.Fatalf("ephemeral Load: %v", err)
 	}
 }
+
+func TestSignAndVerifyToken(t *testing.T) {
+	box, err := New([]byte("hmac-test-key-material-32-bytes!"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok1 := box.SignToken("script-asset", "deadbeef")
+	tok2 := box.SignToken("script-asset", "deadbeef")
+	if len(tok1) != 32 || tok1 != tok2 {
+		t.Fatalf("SignToken not deterministic 32 hex chars: %q vs %q", tok1, tok2)
+	}
+	if !box.VerifyToken("script-asset", "deadbeef", tok1) {
+		t.Fatal("VerifyToken rejected valid token")
+	}
+	if box.VerifyToken("other-purpose", "deadbeef", tok1) {
+		t.Fatal("VerifyToken accepted wrong purpose")
+	}
+	if box.VerifyToken("script-asset", "cafebabe", tok1) {
+		t.Fatal("VerifyToken accepted wrong subject")
+	}
+	if box.VerifyToken("script-asset", "deadbeef", tok1[:31]+"0") && tok1[31] != '0' {
+		t.Fatal("VerifyToken accepted tampered token")
+	}
+	other, _ := New([]byte("different-hmac-key-material-32!!"))
+	if other.VerifyToken("script-asset", "deadbeef", tok1) {
+		t.Fatal("VerifyToken accepted token signed by different key")
+	}
+}

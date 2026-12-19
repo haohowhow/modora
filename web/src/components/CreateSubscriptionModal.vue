@@ -29,7 +29,7 @@ const message = useMessage()
 const name = ref('')
 const slug = ref('')
 const slugEdited = ref(false)
-const platform = ref<'ios' | 'macos'>('ios')
+const platform = ref<'ios' | 'macos' | 'tvos'>('ios')
 const coreVersion = ref('5.24')
 const autoPublishPolicy = ref<AutoPublishPolicy>('manual')
 const submitting = ref(false)
@@ -122,6 +122,7 @@ async function handleSubmit() {
             :options="[
               { label: 'Surge iOS (iPhone / iPad)', value: 'ios' },
               { label: 'Surge Mac', value: 'macos' },
+              { label: 'Surge tvOS (Apple TV)', value: 'tvos' },
             ]"
           />
         </NFormItem>

@@ -1,16 +1,18 @@
-import { ApiError, fetchBackendMeta } from './client'
+import { ApiError, fetchBackendMeta, fetchBackendReadyz } from './client'
 import type {
   CreateApiTokenRequest,
   CreateApiTokenResponse,
   CreateSubscriptionRequest,
   CreateSubscriptionResponse,
   ImportTextRequest,
+  LockScriptRequest,
   ModoraApi,
   PatchModuleArgumentsRequest,
   PatchModuleArgumentsResponse,
   PublishReleaseRequest,
   PublishReleaseResponse,
   RotateTokenResponse,
+  UpdateNotificationConfigRequest,
 } from './service'
 import type {
   ApiTokenRecord,
@@ -20,10 +22,19 @@ import type {
   BatchImportLineResult,
   MetaStatus,
   ModuleInstance,
+  NotificationChannelResult,
+  NotificationConfig,
+  OverrideRule,
+  ReadyzStatus,
   ReleaseRecord,
+  ScriptLockRecord,
   Subscription,
   SubscriptionMember,
   SubscriptionPreview,
+  SubscriptionScriptView,
+  UnattendedRun,
+  UnattendedRunDetail,
+  UnattendedStatus,
 } from '../types/domain'
 
 function readCookie(name: string): string | undefined {
@@ -124,6 +135,14 @@ export function createHttpService(): ModoraApi {
       }
     },
 
+    async getReadyzStatus(): Promise<ReadyzStatus | null> {
+      try {
+        return await fetchBackendReadyz()
+      } catch {
+        return null
+      }
+    },
+
     async getSession() {
       const res = await req<{ authenticated: boolean; csrfToken?: string }>('/api/v1/sessions/current')
       cachedCsrfToken = res.authenticated ? res.csrfToken : undefined
@@ -194,7 +213,7 @@ export function createHttpService(): ModoraApi {
     },
 
     checkAllUpdates() {
-      return req<{ checked: number; withUpdates: number }>('/api/v1/modules/updates/check-all', {
+      return req<{ checked: number; withUpdates: number; failed?: number }>('/api/v1/modules/updates/check-all', {
         method: 'POST',
       })
     },
@@ -244,7 +263,7 @@ export function createHttpService(): ModoraApi {
       id: string,
       patch: {
         name?: string
-        platform?: 'ios' | 'macos'
+        platform?: 'ios' | 'macos' | 'tvos'
         coreVersion?: string
         autoPublishPolicy?: AutoPublishPolicy
       },
@@ -274,6 +293,43 @@ export function createHttpService(): ModoraApi {
         },
         body: JSON.stringify({ members }),
       })
+    },
+
+    updateSubscriptionOverrides(
+      id: string,
+      overrides: OverrideRule[],
+      ifMatchRevision: number,
+    ) {
+      return req<Subscription>(`/api/v1/subscriptions/${encodeURIComponent(id)}/overrides`, {
+        method: 'PUT',
+        headers: {
+          'If-Match': String(ifMatchRevision),
+        },
+        body: JSON.stringify({ overrides }),
+      })
+    },
+
+    listSubscriptionScripts(id: string) {
+      return req<SubscriptionScriptView[]>(
+        `/api/v1/subscriptions/${encodeURIComponent(id)}/scripts`,
+      )
+    },
+
+    lockSubscriptionScript(id: string, payload: LockScriptRequest) {
+      return req<ScriptLockRecord | ScriptLockRecord[]>(
+        `/api/v1/subscriptions/${encodeURIComponent(id)}/scripts/lock`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+    },
+
+    async unlockSubscriptionScript(id: string, lockId: string) {
+      await req<void>(
+        `/api/v1/subscriptions/${encodeURIComponent(id)}/scripts/${encodeURIComponent(lockId)}`,
+        { method: 'DELETE' },
+      )
     },
 
     createPreview(subscriptionId: string) {
@@ -349,6 +405,46 @@ export function createHttpService(): ModoraApi {
 
     listAuditEvents() {
       return req<AuditEventRecord[]>('/api/v1/audit-events')
+    },
+
+    getUnattendedStatus() {
+      return req<UnattendedStatus>('/api/v1/unattended')
+    },
+
+    setUnattendedEnabled(enabled: boolean) {
+      return req<UnattendedStatus>('/api/v1/unattended', {
+        method: 'PUT',
+        body: JSON.stringify({ enabled }),
+      })
+    },
+
+    listUnattendedRuns(limit = 20) {
+      return req<UnattendedRun[]>(`/api/v1/unattended/runs?limit=${encodeURIComponent(String(limit))}`)
+    },
+
+    triggerUnattendedRun() {
+      return req<UnattendedRun>('/api/v1/unattended/runs', { method: 'POST' })
+    },
+
+    getUnattendedRun(id: string) {
+      return req<UnattendedRunDetail>(`/api/v1/unattended/runs/${encodeURIComponent(id)}`)
+    },
+
+    getNotificationConfig() {
+      return req<NotificationConfig>('/api/v1/notifications')
+    },
+
+    updateNotificationConfig(payload: UpdateNotificationConfigRequest) {
+      return req<NotificationConfig>('/api/v1/notifications', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+    },
+
+    testNotification() {
+      return req<NotificationChannelResult[]>('/api/v1/notifications/test', {
+        method: 'POST',
+      })
     },
 
     async resetDemoData() {

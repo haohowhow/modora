@@ -13,6 +13,7 @@ import {
   NText,
   useMessage,
 } from 'naive-ui'
+import { ApiError } from '../api'
 import AppIcons from '../components/AppIcons.vue'
 import CodeViewer from '../components/CodeViewer.vue'
 import DiffViewer from '../components/DiffViewer.vue'
@@ -67,6 +68,9 @@ const blockingDiagnostics = computed(
 const warningDiagnostics = computed(
   () => preview.value?.diagnostics.filter((d) => d.severity === 'warning') ?? [],
 )
+const infoDiagnostics = computed(
+  () => preview.value?.diagnostics.filter((d) => d.severity === 'info') ?? [],
+)
 
 const allRisksConfirmed = computed(() => {
   if (!preview.value) return false
@@ -110,7 +114,12 @@ async function handlePublish() {
     }
     emit('published')
   } catch (err) {
-    message.error(err instanceof Error ? err.message : String(err))
+    if (err instanceof ApiError && err.status === 409 && (err.code === 'PREVIEW_STALE' || err.code === 'PREVIEW_EXPIRED')) {
+      message.warning('预览已过期或草稿已变化，正在自动重新检查...')
+      await loadPreview()
+    } else {
+      message.error(err instanceof Error ? err.message : String(err))
+    }
   } finally {
     publishing.value = false
   }
@@ -264,6 +273,56 @@ async function handlePublish() {
           </div>
         </div>
       </NAlert>
+
+      <!-- Info Diagnostics -->
+      <NAlert
+        v-if="infoDiagnostics.length > 0"
+        type="info"
+        :title="`提示信息（${infoDiagnostics.length} 条）`"
+      >
+        <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 4px">
+          <div
+            v-for="diag in infoDiagnostics"
+            :key="diag.id"
+            style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px"
+          >
+            <span>{{ diag.message }}</span>
+            <NButton
+              v-if="diag.code === 'POLICY_LIST_UNVERIFIED'"
+              size="tiny"
+              tertiary
+              @click="navigateTo('/system', { tab: 'policies' })"
+            >
+              去维护常用策略清单
+            </NButton>
+          </div>
+        </div>
+      </NAlert>
+
+      <!-- Local Override Hit Counts -->
+      <NCard
+        v-if="preview.overrideHits && preview.overrideHits.length > 0"
+        size="small"
+        title="本地覆写命中统计"
+      >
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <div
+            v-for="hit in preview.overrideHits"
+            :key="hit.overrideId"
+            class="modora-surface-card"
+            style="padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap"
+          >
+            <NSpace align="center" :size="6">
+              <NTag size="tiny" class="mono">[{{ hit.section }}]</NTag>
+              <NTag size="tiny" :bordered="false" class="mono">{{ hit.action }}</NTag>
+              <NText style="font-size: 12.5px">{{ hit.comment || hit.overrideId }}</NText>
+            </NSpace>
+            <NTag size="small" :type="hit.hits > 0 ? 'success' : 'warning'">
+              {{ hit.hits }} 次命中
+            </NTag>
+          </div>
+        </div>
+      </NCard>
 
       <!-- Change Summary Grid -->
       <NCard size="small" title="这次改动了什么（和当前线上版本对比）">

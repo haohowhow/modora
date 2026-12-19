@@ -22,6 +22,7 @@ import (
 	"modora.local/server/internal/auditctx"
 	"modora.local/server/internal/auth"
 	"modora.local/server/internal/config"
+	"modora.local/server/internal/mcp"
 	"modora.local/server/internal/release"
 	"modora.local/server/internal/secret"
 	"modora.local/server/internal/unattended"
@@ -58,6 +59,7 @@ type Options struct {
 	Unattended   UnattendedService
 	Auth         *auth.Service
 	Release      *release.Service
+	MCP          *mcp.Server
 }
 
 // ErrorResponse is the standard Modora JSON error payload.
@@ -169,14 +171,20 @@ func NewRouter(opts Options) *gin.Engine {
 	if opts.Unattended != nil {
 		registerUnattendedRoutes(protected, opts.Unattended)
 	}
+	if opts.MCP != nil {
+		registerMCPRoutes(protected, opts.MCP)
+	}
 
 	r.GET("/sub/:token/:file", func(c *gin.Context) {
 		handleSubscriptionDownload(c, opts.Release)
 	})
+	r.GET("/sub-asset/:token/:file", func(c *gin.Context) {
+		handleScriptAssetDownload(c, opts.Release)
+	})
 
 	r.NoRoute(func(c *gin.Context) {
 		reqPath := c.Request.URL.Path
-		if strings.HasPrefix(reqPath, "/api/") || strings.HasPrefix(reqPath, "/sub/") {
+		if strings.HasPrefix(reqPath, "/api/") || strings.HasPrefix(reqPath, "/sub/") || strings.HasPrefix(reqPath, "/sub-asset/") {
 			writeError(c, http.StatusNotFound, "NOT_FOUND", "resource not found")
 			return
 		}
@@ -398,6 +406,10 @@ func requiredScope(method, path string) string {
 		return string(auth.ScopeRead)
 	}
 	clean := strings.TrimSuffix(path, "/")
+	if clean == "/api/v1/mcp" {
+		// Per-tool scopes are enforced inside mcp.Server on tools/call.
+		return string(auth.ScopeRead)
+	}
 	parts := strings.Split(clean, "/")
 	// /api/v1/subscriptions/{id}/releases or /rollback
 	if len(parts) >= 6 && parts[1] == "api" && parts[2] == "v1" && parts[3] == "subscriptions" {

@@ -212,6 +212,17 @@ func (c *Client) buildTransport() http.RoundTripper {
 	if c.transport != nil {
 		return c.transport
 	}
+	return newSafeTransport(false, c.lookupIP)
+}
+
+// NewSafeTransport constructs an http.Transport with SSRF defenses: no proxy,
+// public-IP-only DNS validation, and IP-pinned dialing preserving TLS SNI.
+// When allowCustomHTTPSPort is false, only port 443 is permitted.
+func NewSafeTransport(allowCustomHTTPSPort bool) *http.Transport {
+	return newSafeTransport(allowCustomHTTPSPort, nil)
+}
+
+func newSafeTransport(allowCustomHTTPSPort bool, lookupFn func(ctx context.Context, host string) ([]net.IPAddr, error)) *http.Transport {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Transport{
 		Proxy: nil,
@@ -220,10 +231,10 @@ func (c *Client) buildTransport() http.RoundTripper {
 			if err != nil {
 				return nil, &Error{Code: "INVALID_URL", Message: "invalid dial address"}
 			}
-			if port != "443" {
+			if !allowCustomHTTPSPort && port != "443" {
 				return nil, &Error{Code: "SSRF_BLOCKED", Message: "only HTTPS port 443 is allowed"}
 			}
-			ips, err := c.resolvePublicIPs(ctx, host)
+			ips, err := resolvePublicIPsWith(ctx, host, lookupFn)
 			if err != nil {
 				return nil, err
 			}
@@ -274,13 +285,16 @@ func ValidateURL(raw string) error {
 }
 
 func (c *Client) resolvePublicIPs(ctx context.Context, host string) ([]net.IP, error) {
+	return resolvePublicIPsWith(ctx, host, c.lookupIP)
+}
+
+func resolvePublicIPsWith(ctx context.Context, host string, lookup func(ctx context.Context, host string) ([]net.IPAddr, error)) ([]net.IP, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		if IsBlockedIP(ip) {
 			return nil, &Error{Code: "SSRF_BLOCKED", Message: "local, private, or non-public address is blocked"}
 		}
 		return []net.IP{ip}, nil
 	}
-	lookup := c.lookupIP
 	if lookup == nil {
 		lookup = net.DefaultResolver.LookupIPAddr
 	}

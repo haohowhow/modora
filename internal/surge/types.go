@@ -99,6 +99,36 @@ type ModuleInput struct {
 	SensitiveArgs []string
 }
 
+// OverrideRule defines a subscription-local deterministic post-merge rule override.
+type OverrideRule struct {
+	ID        string `json:"id"`
+	Enabled   bool   `json:"enabled"`
+	Section   string `json:"section"`
+	Action    string `json:"action"`              // "append" | "remove" | "replace"
+	MatchType string `json:"matchType,omitempty"` // "exact" | "contains" | "regex"
+	Match     string `json:"match,omitempty"`
+	Value     string `json:"value,omitempty"`
+	Comment   string `json:"comment,omitempty"`
+}
+
+// OverrideHit reports how many compiled lines were affected by an override rule.
+type OverrideHit struct {
+	OverrideID string `json:"overrideId"`
+	Comment    string `json:"comment,omitempty"`
+	Section    string `json:"section"`
+	Action     string `json:"action"`
+	Hits       int    `json:"hits"`
+}
+
+// ScriptRef identifies an external HTTPS script referenced by a module instance.
+type ScriptRef struct {
+	ScriptName    string `json:"scriptName"`
+	URL           string `json:"url"`
+	InstanceID    string `json:"instanceId"`
+	InstanceAlias string `json:"instanceAlias"`
+	Line          int    `json:"line"`
+}
+
 // CompileRequest pins every input required for deterministic module compilation.
 type CompileRequest struct {
 	SubscriptionName string
@@ -106,15 +136,18 @@ type CompileRequest struct {
 	CoreVersion      string
 	Modules          []ModuleInput
 	KnownPolicies    []string
+	Overrides        []OverrideRule
+	LockedScripts    map[string]string
 }
 
 // CompileResult holds the rendered Surge module output and all diagnostics.
 type CompileResult struct {
-	Output      []byte          `json:"-"`
-	SHA256      string          `json:"sha256"`
-	Diagnostics []Diagnostic    `json:"diagnostics"`
-	Risks       []Risk          `json:"risks,omitempty"`
-	SourceMap   []SourceMapping `json:"source_map,omitempty"`
+	Output       []byte          `json:"-"`
+	SHA256       string          `json:"sha256"`
+	Diagnostics  []Diagnostic    `json:"diagnostics"`
+	Risks        []Risk          `json:"risks,omitempty"`
+	SourceMap    []SourceMapping `json:"source_map,omitempty"`
+	OverrideHits []OverrideHit   `json:"override_hits,omitempty"`
 }
 
 // HasBlockingErrors reports whether any diagnostic has error severity.

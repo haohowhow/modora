@@ -74,8 +74,12 @@ function kindLabel(kind: ModuleInstance['kind']): string {
 }
 
 async function handleToggleEnabled(mod: ModuleInstance, nextVal: boolean) {
-  await store.updateModule(mod.id, { enabled: nextVal })
-  message.success(`已${nextVal ? '开启' : '关闭'}「${mod.alias}」（记得去对应订阅点发布才会同步到手机）`)
+  try {
+    await store.updateModule(mod.id, { enabled: nextVal })
+    message.success(`已${nextVal ? '开启' : '关闭'}「${mod.alias}」（记得去对应订阅点发布才会同步到手机）`)
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
+  }
 }
 
 async function handleCheckOne(mod: ModuleInstance) {
@@ -87,6 +91,8 @@ async function handleCheckOne(mod: ModuleInstance) {
     } else {
       message.success(`「${mod.alias}」已经是最新版`)
     }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     checkingId.value = null
   }
@@ -96,7 +102,13 @@ async function handleCheckAll() {
   checkingAll.value = true
   try {
     const res = await store.checkAllUpdates()
-    message.success(`检查完成：共有 ${res.withUpdates} 个模块有新版本`)
+    if (res.failed && res.failed > 0) {
+      message.warning(`检查完成：${res.withUpdates} 个有新版本，${res.failed} 个来源检查失败`)
+    } else {
+      message.success(`检查完成：共有 ${res.withUpdates} 个模块有新版本`)
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     checkingAll.value = false
   }
@@ -114,6 +126,8 @@ async function submitClone() {
     const created = await store.duplicateInstance(cloneTarget.value.id, cloneAlias.value)
     message.success(`已复制一份「${created.alias}」，可以单独改参数给其他订阅用`)
     cloneTarget.value = null
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     cloning.value = false
   }

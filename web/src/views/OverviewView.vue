@@ -21,16 +21,22 @@ const subscriptionSummaries = computed(() =>
   store.subscriptions.value.map((sub) => {
     const releases = store.releasesBySub.value[sub.id] ?? []
     const activeRel = releases.find((r) => r.id === sub.activeReleaseId) ?? null
-    const preview = compileSubscriptionPreview({
-      subscription: sub,
-      modulesById: store.modulesById.value,
-      activeRelease: activeRel,
-      policyAllowlist: store.policyAllowlist.value,
-    })
+    let errorCount = 0
+    if (typeof sub.blockingErrorCount === 'number') {
+      errorCount = sub.blockingErrorCount
+    } else {
+      const preview = compileSubscriptionPreview({
+        subscription: sub,
+        modulesById: store.modulesById.value,
+        activeRelease: activeRel,
+        policyAllowlist: store.policyAllowlist.value,
+      })
+      errorCount = preview.diagnostics.filter((d) => d.severity === 'error').length
+    }
     return {
       sub,
       activeRel,
-      errorCount: preview.diagnostics.filter((d) => d.severity === 'error').length,
+      errorCount,
     }
   }),
 )
@@ -45,7 +51,13 @@ async function handleCheckAllUpdates() {
   checkingUpdates.value = true
   try {
     const res = await store.checkAllUpdates()
-    message.success(`检查完成：共有 ${res.withUpdates} 个模块有新版本`)
+    if (res.failed && res.failed > 0) {
+      message.warning(`检查完成：${res.withUpdates} 个有新版本，${res.failed} 个来源检查失败`)
+    } else {
+      message.success(`检查完成：共有 ${res.withUpdates} 个模块有新版本`)
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     checkingUpdates.value = false
   }
@@ -123,7 +135,11 @@ async function copyDownloadPreview(url: string) {
 
       <div
         class="modora-kpi-card"
-        @click="navigateTo(`/subscriptions/${store.subscriptions.value[0]?.id || 'sub_daily'}`, { tab: 'publish' })"
+        @click="
+          store.subscriptions.value[0]
+            ? navigateTo(`/subscriptions/${store.subscriptions.value[0].id}`, { tab: 'publish' })
+            : navigateTo('/subscriptions')
+        "
       >
         <NSpace align="center" :size="8">
           <NTag size="small" type="info" :bordered="false">第 3 步</NTag>
@@ -133,6 +149,34 @@ async function copyDownloadPreview(url: string) {
           确认没问题后点「发布到线上」，手机 Surge 刷新一下就会生效
         </NText>
       </div>
+    </div>
+
+    <!-- Unattended Mode Summary Strip -->
+    <div
+      v-if="store.unattendedStatus.value?.enabled || store.unattendedRuns.value.length > 0"
+      class="modora-surface-card"
+      style="
+        padding: 12px 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      "
+    >
+      <NSpace align="center" :size="8" wrap>
+        <NTag :type="store.unattendedStatus.value?.enabled ? 'success' : 'default'" size="small">
+          {{ store.unattendedStatus.value?.enabled ? '无人值守已开启' : '无人值守已关闭' }}
+        </NTag>
+        <NText v-if="store.unattendedStatus.value?.last_run" depth="2" style="font-size: 12.5px">
+          最近巡检：{{ formatShortTime(store.unattendedStatus.value.last_run.started_at) }}
+          （发布 {{ store.unattendedStatus.value.last_run.published_count }} · 暂停 {{ store.unattendedStatus.value.last_run.paused_count }} · 失败 {{ store.unattendedStatus.value.last_run.failed_count }}）
+        </NText>
+        <NText v-else depth="3" style="font-size: 12.5px">尚未执行过自动巡检</NText>
+      </NSpace>
+      <NButton size="tiny" secondary @click="navigateTo('/system', { tab: 'unattended' })">
+        管理无人值守
+      </NButton>
     </div>
 
     <!-- My Subscriptions -->

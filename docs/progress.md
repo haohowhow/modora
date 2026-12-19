@@ -99,6 +99,44 @@
 - MCP tools, notifications, and script version locking remain M6.
 - Frontend has not yet been switched to `VITE_API_MODE=http` and manually smoke-tested against this backend; device acceptance is next.
 
-## Next Milestone: M4/M5 Integration
+## M4/M5/M6 Completion — Release Ready (`v0.1.0` candidate, pending iPhone device acceptance)
 
-- Wire the Vue console to the HTTP API in a browser session (`VITE_API_MODE=http`), verify mobile flows, then run M5 container/image/iPhone acceptance checks and backup/restore verification.
+- **Schema & Security (`migrations/0005_m6_features.sql`, `internal/secret`, `internal/fetch`, `internal/httpapi`)**:
+  - Added `migrations/0005_m6_features.sql`: `subscriptions.encrypted_overrides`, `previews.override_hits_json`, `script_snapshots`, and `subscription_script_locks` (+ index).
+  - Added domain-separated HMAC-SHA256 capability tokens (`SignToken` / `VerifyToken`) to `internal/secret/box.go` for `/sub-asset/<token>/<sha256>.js` authentication.
+  - Exported `fetch.NewSafeTransport` and `resolvePublicIPsWith` so outbound notification delivery shares Modora's public-IP-pinned SSRF defenses.
+  - Extended `internal/httpapi/logging.go` (`RedactPath`, `RedactSecrets`) to redact `/sub-asset/<token>/...` alongside `/sub/<token>/...`.
+- **Compiler Extensions (`internal/surge`)**:
+  - Added `[Panel]` (case-insensitive dedup + `PANEL_CONFLICT`) and `[SSID Setting]` (quoted-SSID parsing + `SSID_SETTING_CONFLICT`) after `[MITM]`, preserving existing golden section order byte-for-byte. Verified `RULE-SET` / `DOMAIN-SET` policy extraction.
+  - Added pure local override engine (`append`/`replace`/`remove` with `exact`/`contains`/`regex`, MITM `%APPEND%` merge, safety checks rejecting forbidden sections/MITM cert fields/control chars/`#!`/section headers) returning per-rule `OverrideHits`.
+  - Added `LockedScripts` `script-path` rewriting (preserving quotes) and `ExtractScriptRefs`.
+- **Notifications (`internal/notify`, `internal/release`)**:
+  - Implemented encrypted Bark & HTTPS Webhook settings (`settings.notifications_config_enc`), SSRF-safe delivery, URL masking, masked-sentinel preservation, synchronous test endpoint (`POST /api/v1/notifications/test`), and event hooks for `candidate_detected`, `publish`, `auto_publish`, `auto_pause`, and `rollback`.
+- **Release Service (`internal/release`)**:
+  - Masked non-empty sensitive values consistently across all API-facing module responses (`GetModule` / `ListModules`) and sensitive member overrides (`hydrateSubscriptionWith`), while compiling plaintext internally and preserving stored encrypted values when receiving the `••••••••` sentinel.
+  - Added `tvos` platform support, `ManualDraft` / `BlockingErrorCount` / `Overrides` / `OverrideHits` DTO fields, `inputDigestPayload` coverage of overrides & locked scripts, `UpdateSubscriptionOverrides` (`If-Match`), and script version locking (`ListSubscriptionScripts`, `LockSubscriptionScript`, `LockAllSubscriptionScripts`, `UnlockSubscriptionScript`, `DownloadScriptAsset` preserving snapshots after unlock).
+- **MCP Server & CLI (`internal/mcp`, `internal/httpapi`, `cmd/modora`)**:
+  - Implemented standard JSON-RPC 2.0 MCP server (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) with 9 tools (`list_modules`, `list_subscriptions`, `get_module_arguments`, `add_module`, `set_module_arguments`, `remove_member`, `preview`, `publish`, `rollback`) enforcing per-tool token scopes (`read`, `write_draft`, `publish`, `rollback`).
+  - Exposed `POST /api/v1/mcp` and added `modora mcp` stdio subcommand (authenticating `MODORA_API_TOKEN`, writing only JSON-RPC to stdout).
+  - Updated `docs/openapi.yaml` for overrides, script locking, `/sub-asset/{token}/{sha256}.js`, notifications, MCP, `tvos`, `manualDraft`, `blockingErrorCount`, and `overrideHits`.
+- **Frontend Console Integration (`web/`)**:
+  - Switched `web/src/api/index.ts` default mode to `'http'`; expanded `domain.ts`, `client.ts`, `service.ts`, `httpService.ts`, `mockService.ts`, and `useModoraStore.ts` (including live `/readyz`, unattended mode, overrides, script locking, notifications, and 401 session cleanup).
+  - Upgraded `AppShell`, `LoginView`, `OverviewView`, `ImportModuleModal`, `ModulesView`, `ModuleDetailView` (multi-device arg comparison + masked-secret dirty tracking + risk flags), `CreateSubscriptionModal` (`tvos`), `SubscriptionsView` (edit modal + manual-draft pause banner + new tabs), `SubscriptionMembersTab` (inherited values + empty-string button + password masking), `SubscriptionPublishTab` (`info` diagnostics + override hit stats + stale-preview auto-reload), `SubscriptionReleasesTab`, and `SystemView` (unattended panel + run decision modal, notifications panel, MCP setup guide, live `/readyz`).
+  - Added `SubscriptionOverridesTab.vue` and `SubscriptionScriptsTab.vue`.
+- **E2E, Deployment Templates & Docs**:
+  - Added `@playwright/test` (`web/playwright.config.ts`, `web/e2e/modora.spec.ts`), updated `web/package.json` (`"test": "vitest run src"`, `"test:e2e": "playwright test"`), `Makefile` (persistent `data/dev.key` + `make e2e`), `.github/workflows/ci.yml`, `.gitignore`, and `.dockerignore`.
+  - Added `README.md`, `deploy/caddy.Caddyfile.example` (preserving upstream `ETag` and `Cache-Control` while redacting `/sub/*` and `/sub-asset/*` logs), `deploy/nginx.conf.example`, and expanded `deploy/README.md`.
+
+### Verification Executed
+- `gofmt -w cmd internal migrations && make check` — PASS (`gofmt`, `go vet ./...`, `vue-tsc -b --noEmit`).
+- `make test` — PASS (all Go packages including `internal/secret`, `internal/notify`, `internal/surge`, `internal/fetch`, `internal/release`, `internal/mcp`, `internal/httpapi`, plus 4/4 Vitest suites / 17/17 tests).
+- `go test -fuzz=FuzzParse -fuzztime=3s ./internal/surge` — PASS (`326339` execs, 0 crashes).
+- `make build` — PASS (`CGO_ENABLED=0` single binary `bin/modora` with embedded HTTP-mode web UI).
+- `pnpm --dir web test:e2e` (same suite invoked by `make e2e`) — PASS (`2 passed (18.3s)`): Desktop (1280×800) full flow from login through golden publish, `/sub/` 200+ETag+304, log redaction, local override `1 次命中`, 409 archive guard, broken-module line-4 jump, remove & rollback to golden bytes, unattended toggle/run/decisions, encrypted Bark notification, scoped read-only API token + HTTP MCP (`list_modules` OK, `publish` `FORBIDDEN`), live `/readyz`; Mobile (390×844) drawer navigation and cards with overflow `<= 4px`.
+- **CLI Backup/Verify/Restore/Wrong-Key/MCP Drill** (isolated temp dir, cleaned up): encrypted `modora backup --encrypt` (`0600`), `modora verify` (`integrity_ok: true`, `key_valid: true`, `0005_m6_features.sql`), `modora restore --decrypt --force` (`instances: 1`, `subscriptions: 1`), wrong-key `modora verify` rejected (non-zero exit), and `modora mcp` stdio returned 3 valid JSON-RPC responses containing `DrillA`.
+- **Docker Compose & Container Smoke Drill** (temp volume/keys, cleaned up): `docker compose config --quiet` passed; `make image` built `modora:db8dc85` (`96ae9350adb3`); container `migrate` (`applied=5`, `0005_m6_features.sql`), `admin init`, `serve` passed `/healthz` 200, `/readyz` 200 (`database: ok`, `key.valid: true`), `/api/v1/meta` (`webui_embedded: true`), `/` HTML 200, and wrong-key startup exited non-zero (`master encryption key does not match database`).
+
+### Unverified / Remaining Manual Checks
+- `go test -race ./...` was not run locally because no C compiler (`gcc`) is installed in this environment (CI runs it on `ubuntu-latest`).
+- Physical iPhone Surge real-device acceptance checklist (`DEVELOPMENT.md` Section 11) remains unchecked and requires testing against a real device, domain, and TLS reverse proxy.
+- Live remote upstream module fetches and real Bark/Webhook push deliveries were verified with offline mocks/SSRF tests rather than external production endpoints.

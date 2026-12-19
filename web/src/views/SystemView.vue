@@ -8,12 +8,14 @@ import {
   NCheckboxGroup,
   NDescriptions,
   NDescriptionsItem,
+  NEmpty,
   NForm,
   NFormItem,
   NInput,
   NInputNumber,
   NModal,
   NSpace,
+  NSwitch,
   NTabPane,
   NTabs,
   NTag,
@@ -24,18 +26,50 @@ import AppIcons from '../components/AppIcons.vue'
 import TokenRevealModal from '../components/TokenRevealModal.vue'
 import { useModoraStore } from '../composables/useModoraStore'
 import { useRouter } from '../composables/useRouter'
-import type { ApiTokenScope } from '../types/domain'
-import { formatLocalTime } from '../utils/format'
+import type {
+  ApiTokenScope,
+  NotificationChannelResult,
+  UnattendedRun,
+  UnattendedRunDetail,
+} from '../types/domain'
+import { copyTextToClipboard, formatLocalTime } from '../utils/format'
 
 const store = useModoraStore()
 const { route } = useRouter()
 const message = useMessage()
 
-const activeTab = ref<'policies' | 'tokens' | 'audit' | 'backend'>('policies')
+type SystemTab = 'unattended' | 'notifications' | 'policies' | 'tokens' | 'audit' | 'backend'
+const activeTab = ref<SystemTab>('unattended')
 
+// Unattended state
+const togglingUnattended = ref(false)
+const triggeringRun = ref(false)
+const runDetail = ref<UnattendedRunDetail | null>(null)
+const runDetailLoading = ref(false)
+
+// Notifications state
+const notifEnabled = ref(false)
+const notifBarkUrl = ref('')
+const notifWebhookUrl = ref('')
+const notifEvents = ref<string[]>([])
+const savingNotif = ref(false)
+const testingNotif = ref(false)
+const testResults = ref<NotificationChannelResult[]>([])
+
+const notifEventOptions = [
+  { value: 'candidate_detected', label: '检测到模块新版本' },
+  { value: 'auto_publish', label: '无人值守自动发布成功' },
+  { value: 'auto_pause', label: '风险变更或人工草稿触发暂停自动发布' },
+  { value: 'publish', label: '手动发布新版本' },
+  { value: 'rollback', label: '订阅回滚到历史版本' },
+  { value: 'error', label: '检查或运行错误' },
+]
+
+// Policy allowlist state
 const newPolicy = ref('')
 const savingPolicies = ref(false)
 
+// API Token state
 const tokenModalOpen = ref(false)
 const tokenName = ref('')
 const tokenScopes = ref<ApiTokenScope[]>(['read', 'write_draft'])
@@ -43,17 +77,38 @@ const tokenExpireDays = ref<number | null>(180)
 const creatingToken = ref(false)
 const tokenReveal = ref({ show: false, title: '', value: '', desc: '' })
 
+// Audit state
 const auditSearch = ref('')
 
+// Backend probe state
 const probing = ref(false)
 const resetting = ref(false)
 
 watch(
   () => route.value.query.tab,
   (tab) => {
-    if (tab === 'policies' || tab === 'tokens' || tab === 'audit' || tab === 'backend') {
+    if (
+      tab === 'unattended' ||
+      tab === 'notifications' ||
+      tab === 'policies' ||
+      tab === 'tokens' ||
+      tab === 'audit' ||
+      tab === 'backend'
+    ) {
       activeTab.value = tab
     }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => store.notificationConfig.value,
+  (cfg) => {
+    if (!cfg) return
+    notifEnabled.value = cfg.enabled
+    notifBarkUrl.value = cfg.barkUrl || ''
+    notifWebhookUrl.value = cfg.webhookUrl || ''
+    notifEvents.value = [...(cfg.events ?? [])]
   },
   { immediate: true },
 )
@@ -76,17 +131,91 @@ const scopeLabelMap: Record<ApiTokenScope, string> = {
   rollback: '恢复旧版',
 }
 
-const apiContracts = [
-  { method: 'GET', path: '/healthz · /readyz · /api/v1/meta', status: '已连通 (M0)', note: '探测后端程序版本与数据库状态' },
-  { method: 'POST / DELETE', path: '/api/v1/sessions', status: '本地模拟 (待接 M3)', note: '管理员登录与退出' },
-  { method: 'GET / POST / PATCH / DELETE', path: '/api/v1/modules', status: '本地模拟 (待接 M2)', note: '导入模块、改名、开关、删除校验' },
-  { method: 'POST', path: '/api/v1/modules/{id}/updates', status: '本地模拟 (待接 M2)', note: '检查模块有没有新版本' },
-  { method: 'GET / PATCH', path: '/api/v1/modules/{id}/arguments', status: '本地模拟 (待接 M2)', note: '保存模块参数设置' },
-  { method: 'GET / POST / PUT', path: '/api/v1/subscriptions/{id}/members', status: '本地模拟 (待接 M3)', note: '创建订阅与调整包含模块顺序' },
-  { method: 'POST', path: '/api/v1/subscriptions/{id}/previews', status: '本地模拟 (待接 M3)', note: '检查冲突与预览最终文件' },
-  { method: 'POST / GET', path: '/api/v1/subscriptions/{id}/releases · /rollback', status: '本地模拟 (待接 M3)', note: '发布新版与恢复历史版本' },
-  { method: 'GET', path: '/sub/{token}/{slug}.sgmodule', status: '本地模拟 (待接 M3)', note: '给手机 Surge 下载使用的订阅地址' },
-]
+const mcpConfigSnippet = `{
+  "mcpServers": {
+    "modora": {
+      "command": "modora",
+      "args": ["mcp"],
+      "env": {
+        "MODORA_DB": "/data/modora.db",
+        "MODORA_KEY_FILE": "/run/secrets/modora_key",
+        "MODORA_PUBLIC_URL": "${typeof window !== 'undefined' ? window.location.origin : 'https://modora.example.com'}",
+        "MODORA_API_TOKEN": "mod_tok_替换为你的密钥"
+      }
+    }
+  }
+}`
+
+async function handleToggleUnattended(enabled: boolean) {
+  togglingUnattended.value = true
+  try {
+    await store.setUnattendedEnabled(enabled)
+    message.success(enabled ? '已开启无人值守模式' : '已关闭无人值守模式')
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
+  } finally {
+    togglingUnattended.value = false
+  }
+}
+
+async function handleTriggerRun() {
+  triggeringRun.value = true
+  try {
+    const run = await store.triggerUnattendedRun()
+    message.success(`巡检完成（发布 ${run.published_count} · 暂停 ${run.paused_count} · 失败 ${run.failed_count}）`)
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
+  } finally {
+    triggeringRun.value = false
+  }
+}
+
+async function openRunDetail(run: UnattendedRun) {
+  runDetailLoading.value = true
+  try {
+    runDetail.value = await store.getUnattendedRun(run.id)
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
+  } finally {
+    runDetailLoading.value = false
+  }
+}
+
+async function handleSaveNotifications() {
+  savingNotif.value = true
+  testResults.value = []
+  try {
+    await store.updateNotificationConfig({
+      enabled: notifEnabled.value,
+      barkUrl: notifBarkUrl.value.trim(),
+      webhookUrl: notifWebhookUrl.value.trim(),
+      events: notifEvents.value,
+    })
+    message.success('通知推送配置已加密保存')
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
+  } finally {
+    savingNotif.value = false
+  }
+}
+
+async function handleTestNotifications() {
+  testingNotif.value = true
+  try {
+    const results = await store.testNotification()
+    testResults.value = results
+    const okCount = results.filter((r) => r.success).length
+    if (okCount === results.length && results.length > 0) {
+      message.success('测试通知已全部发送成功')
+    } else {
+      message.warning(`测试完成：${okCount}/${results.length} 个渠道成功`)
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
+  } finally {
+    testingNotif.value = false
+  }
+}
 
 async function handleAddPolicy() {
   const val = newPolicy.value.trim()
@@ -101,6 +230,8 @@ async function handleAddPolicy() {
     await store.updatePolicyAllowlist([...store.policyAllowlist.value, val])
     newPolicy.value = ''
     message.success(`已添加常用策略「${val}」`)
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     savingPolicies.value = false
   }
@@ -111,6 +242,8 @@ async function handleRemovePolicy(name: string) {
   try {
     await store.updatePolicyAllowlist(store.policyAllowlist.value.filter((p) => p !== name))
     message.success(`已移出「${name}」`)
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     savingPolicies.value = false
   }
@@ -148,8 +281,17 @@ async function handleCreateToken() {
 }
 
 async function handleRevokeToken(id: string, name: string) {
-  await store.revokeApiToken(id)
-  message.success(`已停用「${name}」`)
+  try {
+    await store.revokeApiToken(id)
+    message.success(`已停用「${name}」`)
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
+  }
+}
+
+async function copyMcpConfig() {
+  const ok = await copyTextToClipboard(mcpConfigSnippet)
+  if (ok) message.success('已复制 MCP 配置示例')
 }
 
 async function handleProbeMeta() {
@@ -157,9 +299,9 @@ async function handleProbeMeta() {
   try {
     const status = await store.refreshMeta()
     if (status.backendOnline) {
-      message.success(`已连上本地后端服务 (${status.meta.version})`)
+      message.success(`已连上后端服务 (${status.meta.version})`)
     } else {
-      message.info('当前没有启动后端服务，页面数据由浏览器本地演示模式提供')
+      message.warning('无法连接到后端服务')
     }
   } finally {
     probing.value = false
@@ -171,9 +313,19 @@ async function handleResetDemo() {
   try {
     await store.resetDemoData()
     message.success('已恢复到初始演示数据')
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : String(err))
   } finally {
     resetting.value = false
   }
+}
+
+function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'default' | 'info' {
+  if (outcome === 'published') return 'success'
+  if (outcome === 'paused') return 'warning'
+  if (outcome === 'failed') return 'error'
+  if (outcome === 'skipped') return 'info'
+  return 'default'
 }
 </script>
 
@@ -182,11 +334,164 @@ async function handleResetDemo() {
     <div>
       <h1 style="margin: 0; font-size: 22px; font-weight: 700">设置</h1>
       <NText depth="3" style="font-size: 13px">
-        管理常用策略名、自动化密钥、操作记录，以及演示数据重置。
+        管理无人值守巡检、通知推送、常用策略名、自动化密钥（MCP）、操作记录与服务连接状态。
       </NText>
     </div>
 
     <NTabs v-model:value="activeTab" type="line">
+      <!-- Unattended Mode -->
+      <NTabPane name="unattended" tab="无人值守">
+        <NSpace vertical :size="14">
+          <NCard size="small" title="定时检查与低风险自动发布">
+            <template #header-extra>
+              <NSpace align="center" :size="10">
+                <NSwitch
+                  :value="Boolean(store.unattendedStatus.value?.enabled)"
+                  :loading="togglingUnattended"
+                  @update:value="handleToggleUnattended"
+                />
+                <NButton
+                  size="small"
+                  type="primary"
+                  :disabled="!store.unattendedStatus.value?.enabled"
+                  :loading="triggeringRun"
+                  @click="handleTriggerRun"
+                >
+                  立即巡检一次
+                </NButton>
+              </NSpace>
+            </template>
+
+            <NSpace vertical :size="10">
+              <NAlert type="info" :show-icon="false">
+                开启后，Modora 会按设定周期检查上游 URL 模块更新。仅对策略设为「模块小更新时自动发布」的订阅自动发布无风险更新；一旦发现新增脚本、定时任务、扩大 MITM 范围、关闭证书校验或存在未发布的人工草稿，将自动暂停并等待人工确认。
+              </NAlert>
+
+              <NDescriptions bordered :column="3" size="small" label-placement="left">
+                <NDescriptionsItem label="当前状态">
+                  <NTag :type="store.unattendedStatus.value?.enabled ? 'success' : 'default'" size="small">
+                    {{ store.unattendedStatus.value?.enabled ? '已开启' : '已关闭' }}
+                  </NTag>
+                </NDescriptionsItem>
+                <NDescriptionsItem label="巡检周期">
+                  <span class="mono">
+                    {{ store.unattendedStatus.value ? `${Math.round(store.unattendedStatus.value.interval_seconds / 60)} 分钟` : '-' }}
+                  </span>
+                </NDescriptionsItem>
+                <NDescriptionsItem label="运行中">
+                  <NTag :type="store.unattendedStatus.value?.running ? 'warning' : 'default'" size="small">
+                    {{ store.unattendedStatus.value?.running ? '巡检中...' : '空闲' }}
+                  </NTag>
+                </NDescriptionsItem>
+              </NDescriptions>
+            </NSpace>
+          </NCard>
+
+          <NCard size="small" :title="`最近巡检记录 (${store.unattendedRuns.value.length})`">
+            <NEmpty
+              v-if="store.unattendedRuns.value.length === 0"
+              description="还没有无人值守巡检记录"
+              size="small"
+            />
+            <div v-else style="display: flex; flex-direction: column; gap: 8px">
+              <div
+                v-for="run in store.unattendedRuns.value"
+                :key="run.id"
+                class="modora-surface-card"
+                style="padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap"
+              >
+                <div>
+                  <NSpace align="center" :size="8" wrap>
+                    <NTag size="tiny" :type="run.status === 'completed' ? 'success' : run.status === 'failed' ? 'error' : 'warning'">
+                      {{ run.status }}
+                    </NTag>
+                    <NTag size="tiny" :bordered="false">{{ run.trigger === 'manual' ? '手动触发' : '定时触发' }}</NTag>
+                    <NText class="mono" style="font-size: 12px">{{ formatLocalTime(run.started_at) }}</NText>
+                  </NSpace>
+                  <div style="font-size: 12px; color: var(--modora-text-muted); margin-top: 4px">
+                    发布 {{ run.published_count }} · 暂停 {{ run.paused_count }} · 跳过 {{ run.skipped_count }} · 失败 {{ run.failed_count }} · 无变化 {{ run.noop_count }}
+                  </div>
+                </div>
+                <NButton size="tiny" secondary :loading="runDetailLoading" @click="openRunDetail(run)">
+                  查看决策详情
+                </NButton>
+              </div>
+            </div>
+          </NCard>
+        </NSpace>
+      </NTabPane>
+
+      <!-- Notifications -->
+      <NTabPane name="notifications" tab="通知推送">
+        <NSpace vertical :size="14">
+          <NAlert type="info" :show-icon="false">
+            支持通过 Bark（iPhone 推送）或通用 HTTPS Webhook 发送关键事件提醒。所有推送地址均使用主密钥加密保存，页面仅显示掩码，且内置 SSRF 防护。
+          </NAlert>
+
+          <NCard size="small" title="通知渠道配置">
+            <NForm label-placement="top" :show-feedback="false">
+              <NSpace align="center" :size="10" style="margin-bottom: 14px">
+                <NSwitch v-model:value="notifEnabled" />
+                <NText strong>启用事件通知推送</NText>
+              </NSpace>
+
+              <NFormItem label="Bark 推送地址（仅支持 https://）">
+                <NInput
+                  v-model:value="notifBarkUrl"
+                  class="mono"
+                  placeholder="https://api.day.app/你的DeviceKey"
+                />
+              </NFormItem>
+
+              <NFormItem label="通用 Webhook 地址（仅支持 https://）" style="margin-top: 12px">
+                <NInput
+                  v-model:value="notifWebhookUrl"
+                  class="mono"
+                  placeholder="https://hooks.example.com/modora"
+                />
+              </NFormItem>
+
+              <NFormItem label="订阅的事件" style="margin-top: 14px">
+                <NCheckboxGroup v-model:value="notifEvents">
+                  <NSpace vertical :size="6">
+                    <NCheckbox
+                      v-for="ev in notifEventOptions"
+                      :key="ev.value"
+                      :value="ev.value"
+                    >
+                      {{ ev.label }}
+                    </NCheckbox>
+                  </NSpace>
+                </NCheckboxGroup>
+              </NFormItem>
+
+              <NSpace justify="end" style="margin-top: 18px">
+                <NButton secondary :loading="testingNotif" @click="handleTestNotifications">
+                  发送测试通知
+                </NButton>
+                <NButton type="primary" :loading="savingNotif" @click="handleSaveNotifications">
+                  保存通知配置
+                </NButton>
+              </NSpace>
+            </NForm>
+          </NCard>
+
+          <NCard v-if="testResults.length > 0" size="small" title="测试发送结果">
+            <NSpace vertical :size="6">
+              <div v-for="res in testResults" :key="res.channel" style="display: flex; align-items: center; gap: 8px">
+                <NTag size="small" :type="res.success ? 'success' : 'error'">
+                  {{ res.channel }} · {{ res.success ? '成功' : '失败' }}
+                </NTag>
+                <NText depth="3" class="mono" style="font-size: 12px">
+                  {{ res.status ? `HTTP ${res.status}` : '' }} {{ res.error || '' }}
+                </NText>
+              </div>
+            </NSpace>
+          </NCard>
+        </NSpace>
+      </NTabPane>
+
+      <!-- Policies -->
       <NTabPane name="policies" tab="常用策略名">
         <NSpace vertical :size="14">
           <NAlert type="info" title="这是用来做什么的？">
@@ -231,6 +536,7 @@ async function handleResetDemo() {
         </NSpace>
       </NTabPane>
 
+      <!-- API Tokens & MCP -->
       <NTabPane name="tokens" tab="自动化密钥">
         <NSpace vertical :size="14">
           <div
@@ -243,7 +549,7 @@ async function handleResetDemo() {
             "
           >
             <NText depth="2" style="font-size: 13px">
-              如果你想用脚本或 AI 助手帮你改模块参数，可以在这里发一把专用密钥并限制权限。
+              如果你想用脚本或 AI 助手（MCP）帮你改模块参数，可以在这里发一把专用密钥并限制权限。
             </NText>
             <NButton size="small" type="primary" @click="tokenModalOpen = true">
               <template #icon>
@@ -253,7 +559,13 @@ async function handleResetDemo() {
             </NButton>
           </div>
 
-          <div style="display: flex; flex-direction: column; gap: 10px">
+          <NEmpty
+            v-if="store.apiTokens.value.length === 0"
+            description="还没有生成自动化密钥"
+            size="small"
+          />
+
+          <div v-else style="display: flex; flex-direction: column; gap: 10px">
             <div
               v-for="tok in store.apiTokens.value"
               :key="tok.id"
@@ -295,9 +607,32 @@ async function handleResetDemo() {
               </NButton>
             </div>
           </div>
+
+          <NCard size="small" title="MCP 接入说明（AI Agent）">
+            <template #header-extra>
+              <NButton size="tiny" secondary @click="copyMcpConfig">复制配置</NButton>
+            </template>
+            <NSpace vertical :size="8">
+              <NText depth="2" style="font-size: 12.5px">
+                支持 HTTP（<code>POST /api/v1/mcp</code>，携带 <code>Authorization: Bearer &lt;token&gt;</code>）与 stdio（<code>modora mcp</code>）两种模式，并严格按令牌权限校验每个工具调用。
+              </NText>
+              <pre
+                class="mono"
+                style="
+                  margin: 0;
+                  padding: 12px;
+                  border-radius: 8px;
+                  background: var(--modora-code-bg);
+                  overflow-x: auto;
+                  font-size: 12px;
+                "
+              >{{ mcpConfigSnippet }}</pre>
+            </NSpace>
+          </NCard>
         </NSpace>
       </NTabPane>
 
+      <!-- Audit Log -->
       <NTabPane name="audit" tab="操作记录">
         <NSpace vertical :size="12">
           <NInput
@@ -308,6 +643,11 @@ async function handleResetDemo() {
           />
 
           <div class="modora-surface-card" style="overflow: hidden">
+            <NEmpty
+              v-if="filteredAudits.length === 0"
+              description="暂无匹配的操作记录"
+              style="padding: 28px 0"
+            />
             <div
               v-for="evt in filteredAudits"
               :key="evt.id"
@@ -323,7 +663,10 @@ async function handleResetDemo() {
               "
             >
               <div>
-                <NText strong>{{ evt.targetLabel }}</NText>
+                <NSpace align="center" :size="6">
+                  <NText strong>{{ evt.targetLabel }}</NText>
+                  <NTag size="tiny" :bordered="false" class="mono">{{ evt.action }}</NTag>
+                </NSpace>
                 <div style="margin-top: 3px; color: var(--modora-text-muted)">
                   {{ evt.detail }}
                 </div>
@@ -336,15 +679,23 @@ async function handleResetDemo() {
         </NSpace>
       </NTabPane>
 
-      <NTabPane name="backend" tab="体验模式与连接">
+      <!-- Backend Status & Health -->
+      <NTabPane name="backend" tab="服务与连接">
         <NSpace vertical :size="16">
-          <NCard size="small" title="运行状态">
+          <NCard size="small" title="运行状态与就绪检查">
             <template #header-extra>
               <NSpace :size="8">
                 <NButton size="tiny" secondary :loading="probing" @click="handleProbeMeta">
                   检测后端连接
                 </NButton>
-                <NButton size="tiny" type="warning" secondary :loading="resetting" @click="handleResetDemo">
+                <NButton
+                  v-if="store.metaStatus.value.mode === 'mock'"
+                  size="tiny"
+                  type="warning"
+                  secondary
+                  :loading="resetting"
+                  @click="handleResetDemo"
+                >
                   恢复初始示例数据
                 </NButton>
               </NSpace>
@@ -352,8 +703,8 @@ async function handleResetDemo() {
 
             <NDescriptions bordered :column="2" label-placement="left" size="small">
               <NDescriptionsItem label="后端服务">
-                <NTag :type="store.metaStatus.value.backendOnline ? 'success' : 'default'" size="small">
-                  {{ store.metaStatus.value.backendOnline ? '已连接' : '未启动（仅前端演示）' }}
+                <NTag :type="store.metaStatus.value.backendOnline ? 'success' : 'error'" size="small">
+                  {{ store.metaStatus.value.backendOnline ? '已连接' : '离线' }}
                 </NTag>
               </NDescriptionsItem>
               <NDescriptionsItem label="当前数据来源">
@@ -362,46 +713,76 @@ async function handleResetDemo() {
               <NDescriptionsItem label="程序版本">
                 <span class="mono">{{ store.metaStatus.value.meta.version }}</span>
               </NDescriptionsItem>
+              <NDescriptionsItem label="Git 提交">
+                <span class="mono">{{ store.metaStatus.value.meta.commit }}</span>
+              </NDescriptionsItem>
               <NDescriptionsItem label="数据库结构版本">
                 <span class="mono">{{ store.metaStatus.value.meta.schema_version || '-' }}</span>
               </NDescriptionsItem>
-            </NDescriptions>
-          </NCard>
-
-          <NCard size="small" title="后端接口对接进度（开发者参考）">
-            <div style="display: flex; flex-direction: column; gap: 8px">
-              <div
-                v-for="(item, idx) in apiContracts"
-                :key="idx"
-                style="
-                  padding: 8px 10px;
-                  border-bottom: 1px solid var(--modora-border);
-                  display: flex;
-                  align-items: center;
-                  justify-content: space-between;
-                  gap: 10px;
-                  flex-wrap: wrap;
-                  font-size: 12.5px;
-                "
-              >
-                <div>
-                  <NTag size="tiny" :bordered="false" class="mono">{{ item.method }}</NTag>
-                  <span class="mono" style="margin-left: 8px; font-weight: 600">{{ item.path }}</span>
-                  <div style="color: var(--modora-text-muted); margin-top: 2px">{{ item.note }}</div>
-                </div>
-                <NTag
-                  size="small"
-                  :type="item.status.startsWith('已连通') ? 'success' : 'default'"
-                  :bordered="false"
-                >
-                  {{ item.status }}
+              <NDescriptionsItem label="嵌入前端资源">
+                {{ store.metaStatus.value.meta.webui_embedded ? '是（单二进制）' : '否（开发模式）' }}
+              </NDescriptionsItem>
+              <NDescriptionsItem label="数据库状态 (/readyz)">
+                <NTag size="small" :type="store.readyzStatus.value?.checks?.database === 'ok' ? 'success' : 'default'">
+                  {{ store.readyzStatus.value?.checks?.database || '-' }}
                 </NTag>
-              </div>
-            </div>
+              </NDescriptionsItem>
+              <NDescriptionsItem label="主密钥状态 (/readyz)">
+                <NTag size="small" :type="store.readyzStatus.value?.checks?.key?.valid ? 'success' : 'error'">
+                  {{
+                    store.readyzStatus.value?.checks?.key?.valid
+                      ? (store.readyzStatus.value.checks.key.configured ? '已配置且校验通过' : '开发临时密钥')
+                      : (store.readyzStatus.value?.checks?.key?.error || '未校验')
+                  }}
+                </NTag>
+              </NDescriptionsItem>
+            </NDescriptions>
           </NCard>
         </NSpace>
       </NTabPane>
     </NTabs>
+
+    <!-- Run Decisions Modal -->
+    <NModal
+      :show="Boolean(runDetail)"
+      preset="card"
+      :title="`巡检决策详情 · ${runDetail?.run.id ?? ''}`"
+      style="width: 680px; max-width: 95vw"
+      @update:show="(v) => !v && (runDetail = null)"
+    >
+      <NSpace v-if="runDetail" vertical :size="12">
+        <NText depth="3" style="font-size: 12.5px">
+          开始于 {{ formatLocalTime(runDetail.run.started_at) }} · 状态：{{ runDetail.run.status }}
+        </NText>
+        <NEmpty
+          v-if="runDetail.decisions.length === 0"
+          description="本次巡检没有产生目标决策记录"
+          size="small"
+        />
+        <div v-else style="display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow: auto">
+          <div
+            v-for="(dec, idx) in runDetail.decisions"
+            :key="dec.id ?? idx"
+            class="modora-surface-card"
+            style="padding: 10px 12px"
+          >
+            <NSpace align="center" justify="space-between" wrap>
+              <NSpace align="center" :size="6" wrap>
+                <NTag size="tiny" :type="outcomeTagType(dec.outcome)">{{ dec.outcome }}</NTag>
+                <NText strong>{{ dec.target_label || dec.target_id }}</NText>
+                <NTag size="tiny" :bordered="false" class="mono">{{ dec.reason_code }}</NTag>
+              </NSpace>
+              <NText depth="3" class="mono" style="font-size: 11px">{{ dec.target_type }}</NText>
+            </NSpace>
+            <NSpace v-if="dec.risk_flags?.length" :size="4" style="margin-top: 6px" wrap>
+              <NTag v-for="flag in dec.risk_flags" :key="flag" size="tiny" type="error">
+                {{ flag }}
+              </NTag>
+            </NSpace>
+          </div>
+        </div>
+      </NSpace>
+    </NModal>
 
     <!-- Create Token Modal -->
     <NModal

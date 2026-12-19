@@ -4,6 +4,7 @@ package secret
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,12 +15,13 @@ import (
 	"strings"
 )
 
-// Box encrypts and decrypts values with AES-256-GCM.
+// Box encrypts and decrypts values with AES-256-GCM and signs domain-separated HMAC tokens.
 type Box struct {
-	aead cipher.AEAD
+	aead   cipher.AEAD
+	macKey [32]byte
 }
 
-// New derives an AES-256 key from arbitrary key material.
+// New derives an AES-256 key and domain-separated HMAC key from arbitrary key material.
 func New(material []byte) (*Box, error) {
 	if len(material) == 0 {
 		return nil, errors.New("key material must not be empty")
@@ -33,7 +35,11 @@ func New(material []byte) (*Box, error) {
 	if err != nil {
 		return nil, fmt.Errorf("new gcm: %w", err)
 	}
-	return &Box{aead: aead}, nil
+	macInput := make([]byte, 0, len("modora-hmac-v1:")+len(sum))
+	macInput = append(macInput, "modora-hmac-v1:"...)
+	macInput = append(macInput, sum[:]...)
+	macKey := sha256.Sum256(macInput)
+	return &Box{aead: aead, macKey: macKey}, nil
 }
 
 // NewEphemeral creates a process-local key for development when no key file is configured.
@@ -67,6 +73,27 @@ func Load(path string) (*Box, error) {
 
 // KeyVersion returns the active encryption key version identifier.
 func (b *Box) KeyVersion() int { return 1 }
+
+// SignToken returns a 32-char lowercase hex HMAC-SHA256 capability token scoped to purpose and subject.
+func (b *Box) SignToken(purpose, subject string) string {
+	if b == nil {
+		return ""
+	}
+	h := hmac.New(sha256.New, b.macKey[:])
+	h.Write([]byte(purpose))
+	h.Write([]byte(":"))
+	h.Write([]byte(subject))
+	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+// VerifyToken validates a capability token produced by SignToken in constant time.
+func (b *Box) VerifyToken(purpose, subject, token string) bool {
+	if b == nil || len(token) != 32 {
+		return false
+	}
+	expected := b.SignToken(purpose, subject)
+	return hmac.Equal([]byte(strings.ToLower(token)), []byte(expected))
+}
 
 // Encrypt returns nonce||ciphertext for plaintext.
 func (b *Box) Encrypt(plaintext []byte) ([]byte, error) {

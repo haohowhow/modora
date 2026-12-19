@@ -21,6 +21,7 @@ import (
 	"modora.local/server/internal/fetch"
 	"modora.local/server/internal/httpapi"
 	"modora.local/server/internal/jobs"
+	"modora.local/server/internal/mcp"
 	"modora.local/server/internal/release"
 	"modora.local/server/internal/secret"
 	"modora.local/server/internal/store"
@@ -66,13 +67,18 @@ func main() {
 			logger.Error("verify failed", "error", err)
 			os.Exit(1)
 		}
+	case "mcp":
+		if err := runMCP(logger); err != nil {
+			logger.Error("mcp server failed", "error", err)
+			os.Exit(1)
+		}
 	case "serve":
 		if err := runServe(logger); err != nil {
 			logger.Error("server exited with error", "error", err)
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "usage: modora [serve|migrate|admin init|backup|restore|verify|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: modora [serve|migrate|admin init|backup|restore|verify|mcp|version]\n")
 		os.Exit(2)
 	}
 }
@@ -395,6 +401,60 @@ func runVerify() error {
 	return inspectErr
 }
 
+func runMCP(logger *slog.Logger) error {
+	rawToken := strings.TrimSpace(os.Getenv("MODORA_API_TOKEN"))
+	if rawToken == "" {
+		return errors.New("MODORA_API_TOKEN is required for modora mcp")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.KeyFile != "" {
+		if ks := auth.ValidateKeyFile(cfg.KeyFile); !ks.Valid {
+			return fmt.Errorf("invalid MODORA_KEY_FILE %q: %s", cfg.KeyFile, ks.Error)
+		}
+	}
+	box, err := secret.Load(cfg.KeyFile)
+	if err != nil {
+		return fmt.Errorf("load encryption key: %w", err)
+	}
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	if _, err := st.Migrate(context.Background(), migrations.FS); err != nil {
+		return err
+	}
+	if err := st.VerifyOrInitKeyCanary(context.Background(), box, cfg.KeyFile != ""); err != nil {
+		return fmt.Errorf("verify encryption key against database: %w", err)
+	}
+	authSvc := auth.NewService(st.DB(), time.Now)
+	tokenInfo, ok, err := authSvc.VerifyAPIToken(context.Background(), rawToken)
+	if err != nil {
+		return fmt.Errorf("verify API token: %w", err)
+	}
+	if !ok {
+		return errors.New("MODORA_API_TOKEN is invalid, expired, or revoked")
+	}
+	releaseSvc := release.NewService(st.DB(), box, fetch.NewClient(), release.Options{
+		PublicURL:      effectivePublicURL(cfg),
+		RetainReleases: cfg.RetainReleases,
+		CheckInterval:  cfg.CheckInterval,
+		Clock:          time.Now,
+	})
+	mcpSrv := mcp.NewServer(releaseSvc, config.CurrentBuildInfo().Version)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	actor := tokenInfo.Name
+	if actor == "" {
+		actor = "mcp"
+	}
+	logger.Info("modora mcp stdio server started", "actor", actor)
+	return mcpSrv.ServeStdio(ctx, os.Stdin, os.Stdout, actor, tokenInfo.Scopes)
+}
+
 func effectivePublicURL(cfg config.Config) string {
 	if cfg.PublicURL != "" {
 		return cfg.PublicURL
@@ -507,6 +567,7 @@ func runServe(logger *slog.Logger) error {
 		schedulerWG.Wait()
 	}()
 
+	mcpSrv := mcp.NewServer(releaseSvc, config.CurrentBuildInfo().Version)
 	assets, embedded := webui.Assets()
 	router := httpapi.NewRouter(httpapi.Options{
 		Build:      config.CurrentBuildInfo(),
@@ -518,6 +579,7 @@ func runServe(logger *slog.Logger) error {
 		Unattended: unattendedSvc,
 		Auth:       authSvc,
 		Release:    releaseSvc,
+		MCP:        mcpSrv,
 	})
 
 	srv := &http.Server{

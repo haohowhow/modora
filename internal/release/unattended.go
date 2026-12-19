@@ -6,6 +6,7 @@ import (
 
 	"modora.local/server/internal/fetch"
 	"modora.local/server/internal/jobs"
+	"modora.local/server/internal/notify"
 	"modora.local/server/internal/unattended"
 )
 
@@ -236,6 +237,7 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 			}
 			_ = r.svc.recordAudit(ctx, "unattended", "subscription.auto_pause", "subscription", subID, row.Name, "blocked",
 				"检测到风险变更，已暂停自动发布："+strings.Join(riskFlags, ", "))
+			r.svc.dispatchNotification(notify.EventAutoPause, "自动发布已暂停", row.Name+" 检测到风险变更："+strings.Join(riskFlags, ", "))
 			decisions = append(decisions, unattended.Decision{
 				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
 				Outcome: unattended.OutcomePaused, ReasonCode: "RISK_DETECTED", RiskFlags: riskFlags,
@@ -250,6 +252,7 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 			}
 			_ = r.svc.recordAudit(ctx, "unattended", "subscription.auto_pause", "subscription", subID, row.Name, "blocked",
 				"存在未发布的人工草稿，已暂停自动发布")
+			r.svc.dispatchNotification(notify.EventAutoPause, "自动发布已暂停", row.Name+" 存在未发布的人工草稿")
 			decisions = append(decisions, unattended.Decision{
 				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
 				Outcome: unattended.OutcomePaused, ReasonCode: "MANUAL_DRAFT_PENDING", RiskFlags: []string{},
@@ -274,6 +277,7 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 			}
 			_ = r.svc.recordAudit(ctx, "unattended", "subscription.auto_pause", "subscription", subID, row.Name, "blocked",
 				"检测到风险变更，已暂停自动发布："+strings.Join(previewUnconfirmed, ", "))
+			r.svc.dispatchNotification(notify.EventAutoPause, "自动发布已暂停", row.Name+" 检测到风险变更："+strings.Join(previewUnconfirmed, ", "))
 			decisions = append(decisions, unattended.Decision{
 				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
 				Outcome: unattended.OutcomePaused, ReasonCode: "RISK_DETECTED", RiskFlags: previewUnconfirmed,
@@ -308,6 +312,7 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 		if resp.Release != nil {
 			detail["seq"] = resp.Release.Seq
 			detail["releaseId"] = resp.Release.ID
+			r.svc.dispatchNotification(notify.EventAutoPublish, "订阅已自动发布", row.Name+" 已安全发布新版本")
 		}
 		decisions = append(decisions, unattended.Decision{
 			TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,

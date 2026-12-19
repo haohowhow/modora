@@ -1,0 +1,25 @@
+# Modora Caddy Reverse Proxy Example
+# Replace modora.example.com with your real domain.
+# Requirements:
+#   - Do NOT log the download token in /sub/<token>/ or /sub-asset/<token>/
+#   - Disable shared caching for /sub/*
+#   - Forward X-Forwarded-Proto (Caddy sets it automatically)
+
+modora.example.com {
+	encode gzip zstd
+
+	# Redact /sub/<token>/... and /sub-asset/<token>/... from access logs.
+	log {
+		output file /var/log/caddy/modora.access.log
+		format filter {
+			request>uri regexp `^(/sub(?:-asset)?/)[^/]+` `${1}[REDACTED]`
+			request>headers>Authorization delete
+			request>headers>Cookie delete
+		}
+	}
+
+	reverse_proxy 127.0.0.1:8765 {
+		# Preserve upstream ETag and Cache-Control headers for /sub/* and /sub-asset/*.
+		header_up Host {host}
+	}
+}
