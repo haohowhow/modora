@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"modora.local/server/internal/auditctx"
 )
 
 const (
@@ -91,6 +94,29 @@ func nullableTime(raw sql.NullString) (*string, error) {
 func HashToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
+}
+
+// CSRFTokenForSession derives a deterministic CSRF token bound to a session token.
+func CSRFTokenForSession(rawSession string) string {
+	if strings.TrimSpace(rawSession) == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("modora-csrf-v1:" + rawSession))
+	return hex.EncodeToString(sum[:])
+}
+
+// ValidateCSRFToken verifies candidate against the session's derived CSRF token in constant time.
+func ValidateCSRFToken(rawSession, candidate string) bool {
+	expected := CSRFTokenForSession(rawSession)
+	if expected == "" || candidate == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(candidate)) == 1
+}
+
+// RecordAudit writes an audit event using the auth service's DB handle.
+func (s *Service) RecordAudit(ctx context.Context, actor, action, targetType, targetID, targetLabel, outcome, detail string) error {
+	return s.recordAudit(ctx, actor, action, targetType, targetID, targetLabel, outcome, detail)
 }
 
 func randomToken(prefix string, bytesLen int) (string, error) {
@@ -403,9 +429,9 @@ func (s *Service) recordAudit(ctx context.Context, actor, action, targetType, ta
 	}
 	detailJSON, _ := json.Marshal(map[string]string{"detail": detail})
 	_, err = s.db.ExecContext(ctx, `
-INSERT INTO audit_events (id, actor, action, target_type, target_id, target_label, outcome, detail_json, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, actor, action, targetType, targetID, targetLabel, outcome, string(detailJSON), formatTime(s.now()))
+INSERT INTO audit_events (id, actor, action, target_type, target_id, target_label, outcome, request_id, detail_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, actor, action, targetType, targetID, targetLabel, outcome, auditctx.RequestID(ctx), string(detailJSON), formatTime(s.now()))
 	return err
 }
 

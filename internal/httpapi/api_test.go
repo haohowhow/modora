@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"modora.local/server/internal/auth"
 	"modora.local/server/internal/config"
@@ -31,9 +34,10 @@ func (f *apiFakeFetcher) Fetch(_ context.Context, _ fetch.Request) (fetch.Respon
 }
 
 type apiTestClient struct {
-	t      *testing.T
-	router http.Handler
-	cookie string
+	t         *testing.T
+	router    http.Handler
+	cookie    string
+	csrfToken string
 }
 
 func (c *apiTestClient) do(method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
@@ -55,8 +59,15 @@ func (c *apiTestClient) do(method, path string, body any, headers map[string]str
 	if c.cookie != "" {
 		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: c.cookie})
 	}
+	if c.csrfToken != "" && isUnsafeMethod(method) {
+		req.Header.Set(csrfHeaderName, c.csrfToken)
+	}
 	for k, v := range headers {
-		req.Header.Set(k, v)
+		if v == "" {
+			req.Header.Del(k)
+		} else {
+			req.Header.Set(k, v)
+		}
 	}
 	rec := httptest.NewRecorder()
 	c.router.ServeHTTP(rec, req)
@@ -140,10 +151,21 @@ func TestFullManagementAPIWorkflow(t *testing.T) {
 	if cookieValue == "" {
 		t.Fatal("login did not set session cookie")
 	}
+	var loginPayload struct {
+		Authenticated bool   `json:"authenticated"`
+		CSRFToken     string `json:"csrfToken"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &loginPayload); err != nil || loginPayload.CSRFToken == "" {
+		t.Fatalf("login missing csrfToken: %s err=%v", rec.Body.String(), err)
+	}
 	client.cookie = cookieValue
-	var sessionResp map[string]bool
+	client.csrfToken = loginPayload.CSRFToken
+	var sessionResp struct {
+		Authenticated bool   `json:"authenticated"`
+		CSRFToken     string `json:"csrfToken"`
+	}
 	client.doJSON(http.MethodGet, "/api/v1/sessions/current", nil, nil, http.StatusOK, &sessionResp)
-	if !sessionResp["authenticated"] {
+	if !sessionResp.Authenticated || sessionResp.CSRFToken != loginPayload.CSRFToken {
 		t.Fatalf("session current = %+v", sessionResp)
 	}
 
@@ -309,6 +331,19 @@ func TestFullManagementAPIWorkflow(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("cross-origin patch = %d, want 403", rec.Code)
 	}
+	rec = client.do(http.MethodPatch, "/api/v1/modules/"+idA, map[string]any{"enabled": false}, map[string]string{"Sec-Fetch-Site": "cross-site"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site Sec-Fetch-Site patch = %d, want 403", rec.Code)
+	}
+	// Missing or invalid CSRF token is rejected.
+	rec = client.do(http.MethodPatch, "/api/v1/modules/"+idA, map[string]any{"enabled": false}, map[string]string{csrfHeaderName: ""})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "CSRF_TOKEN_INVALID") {
+		t.Fatalf("missing CSRF patch = %d body=%s, want 403 CSRF_TOKEN_INVALID", rec.Code, rec.Body.String())
+	}
+	rec = client.do(http.MethodPatch, "/api/v1/modules/"+idA, map[string]any{"enabled": false}, map[string]string{csrfHeaderName: "bad-token"})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "CSRF_TOKEN_INVALID") {
+		t.Fatalf("bad CSRF patch = %d body=%s, want 403 CSRF_TOKEN_INVALID", rec.Code, rec.Body.String())
+	}
 
 	// Logout revokes the session cookie.
 	rec = client.do(http.MethodDelete, "/api/v1/sessions/current", nil, nil)
@@ -318,6 +353,151 @@ func TestFullManagementAPIWorkflow(t *testing.T) {
 	rec = client.do(http.MethodGet, "/api/v1/modules", nil, nil)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("modules after logout = %d, want 401", rec.Code)
+	}
+}
+
+func TestSecurityRateLimitRedactionMaskingPaginationAndReadyz(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "sec.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.Migrate(context.Background(), migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	box, _ := secret.New([]byte("correct-key-material-32-bytes-ok"))
+	if err := st.VerifyOrInitKeyCanary(context.Background(), box, true); err != nil {
+		t.Fatal(err)
+	}
+	authSvc := auth.NewService(st.DB(), nil)
+	if err := authSvc.InitAdmin(context.Background(), "", "password123"); err != nil {
+		t.Fatal(err)
+	}
+	releaseSvc := release.NewService(st.DB(), box, &apiFakeFetcher{}, release.Options{
+		PublicURL: "https://modora.example.com",
+		Clock:     time.Now,
+	})
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	limiter := auth.NewLoginRateLimiter(2, 10, 5*time.Minute, time.Now)
+	router := NewRouter(Options{
+		Build:        config.BuildInfo{Version: "test"},
+		Store:        st,
+		Box:          box,
+		Logger:       logger,
+		LoginLimiter: limiter,
+		Auth:         authSvc,
+		Release:      releaseSvc,
+	})
+	// Add a panic route to confirm safeRecoveryMiddleware redacts tokens.
+	router.GET("/sub/:token/panic", func(c *gin.Context) {
+		panic("boom on " + c.Param("token"))
+	})
+
+	client := &apiTestClient{t: t, router: router}
+
+	// Rate limiting after 2 failed attempts.
+	client.doJSON(http.MethodPost, "/api/v1/sessions", map[string]string{"password": "wrong"}, nil, http.StatusUnauthorized, nil)
+	client.doJSON(http.MethodPost, "/api/v1/sessions", map[string]string{"password": "wrong"}, nil, http.StatusUnauthorized, nil)
+	rlRec := client.do(http.MethodPost, "/api/v1/sessions", map[string]string{"password": "password123"}, nil)
+	if rlRec.Code != http.StatusTooManyRequests || rlRec.Header().Get("Retry-After") == "" {
+		t.Fatalf("rate limit resp = %d retry-after=%q body=%s", rlRec.Code, rlRec.Header().Get("Retry-After"), rlRec.Body.String())
+	}
+	limiter.Reset("192.0.2.1")
+
+	// Login with custom X-Request-ID and confirm requestId flows to audit_events.
+	loginRec := client.do(http.MethodPost, "/api/v1/sessions", map[string]string{"password": "password123"}, map[string]string{"X-Request-ID": "req-audit-123"})
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login after reset = %d body=%s", loginRec.Code, loginRec.Body.String())
+	}
+	for _, ck := range loginRec.Result().Cookies() {
+		if ck.Name == sessionCookieName {
+			client.cookie = ck.Value
+		}
+	}
+	var loginPayload struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginPayload)
+	client.csrfToken = loginPayload.CSRFToken
+
+	var audits []release.AuditEventRecord
+	audRec := client.do(http.MethodGet, "/api/v1/audit-events?limit=10", nil, nil)
+	if audRec.Code != http.StatusOK || audRec.Header().Get("X-Total-Count") == "" {
+		t.Fatalf("audit list = %d total=%q", audRec.Code, audRec.Header().Get("X-Total-Count"))
+	}
+	_ = json.Unmarshal(audRec.Body.Bytes(), &audits)
+	foundReqID := false
+	for _, a := range audits {
+		if a.RequestID == "req-audit-123" && a.Action == "session.login" {
+			foundReqID = true
+		}
+	}
+	if !foundReqID {
+		t.Fatalf("audit events missing requestId req-audit-123: %+v", audits)
+	}
+
+	// Sensitive argument masking on GET /api/v1/modules/:id/arguments.
+	var mod map[string]any
+	client.doJSON(http.MethodPost, "/api/v1/modules", map[string]string{
+		"kind": "text", "alias": "SecretMod",
+		"rawContent": "#!name=SecretMod\n#!arguments=api_token:init\n[Rule]\nDOMAIN,{{{api_token}}}.example.com,DIRECT\n",
+	}, nil, http.StatusCreated, &mod)
+	modID := mod["id"].(string)
+	client.doJSON(http.MethodPatch, "/api/v1/modules/"+modID+"/arguments", map[string]any{
+		"set": map[string]string{"api_token": "super-secret-value"}, "unset": []string{},
+	}, nil, http.StatusOK, nil)
+	var argViews []release.ArgumentView
+	client.doJSON(http.MethodGet, "/api/v1/modules/"+modID+"/arguments", nil, nil, http.StatusOK, &argViews)
+	if len(argViews) != 1 || !argViews[0].IsSensitive || argViews[0].CustomValue == nil || *argViews[0].CustomValue != "••••••••" {
+		t.Fatalf("expected masked sensitive argument view, got %+v", argViews)
+	}
+
+	// Pagination & filtering + X-Total-Count.
+	client.doJSON(http.MethodPost, "/api/v1/modules", map[string]string{
+		"kind": "file", "alias": "FileMod", "rawContent": "#!name=FileMod\n[Rule]\nDOMAIN,b.example.com,DIRECT\n",
+	}, nil, http.StatusCreated, nil)
+	modRec := client.do(http.MethodGet, "/api/v1/modules?kind=file&limit=1&offset=0", nil, nil)
+	if modRec.Code != http.StatusOK || modRec.Header().Get("X-Total-Count") != "1" {
+		t.Fatalf("filtered modules = %d total=%q body=%s", modRec.Code, modRec.Header().Get("X-Total-Count"), modRec.Body.String())
+	}
+	badRec := client.do(http.MethodGet, "/api/v1/modules?enabled=notabool", nil, nil)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid bool query = %d, want 400", badRec.Code)
+	}
+
+	// Log redaction on /sub/<token>/... and panic recovery.
+	var createSub release.CreateSubscriptionResponse
+	client.doJSON(http.MethodPost, "/api/v1/subscriptions", map[string]string{
+		"name": "LogTest", "slug": "logtest", "platform": "ios", "coreVersion": "5.24", "autoPublishPolicy": "manual",
+	}, nil, http.StatusCreated, &createSub)
+	u, _ := url.Parse(createSub.OneTimeDownloadURL)
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	rawSubToken := parts[1]
+	_ = client.do(http.MethodGet, u.RequestURI(), nil, nil)
+	panicRec := client.do(http.MethodGet, "/sub/"+rawSubToken+"/panic", nil, nil)
+	if panicRec.Code != http.StatusInternalServerError {
+		t.Fatalf("panic status = %d, want 500", panicRec.Code)
+	}
+	logs := logBuf.String()
+	if strings.Contains(logs, rawSubToken) {
+		t.Fatalf("raw subscription token leaked in logs:\n%s", logs)
+	}
+	if !strings.Contains(logs, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] marker in logs:\n%s", logs)
+	}
+
+	// /readyz returns 503 when master key canary mismatches.
+	wrongBox, _ := secret.New([]byte("wrong-key-material-32-bytes-fail"))
+	badReadyRouter := NewRouter(Options{
+		Build: config.BuildInfo{Version: "test"},
+		Store: st,
+		Box:   wrongBox,
+	})
+	readyRec := httptest.NewRecorder()
+	badReadyRouter.ServeHTTP(readyRec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if readyRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz with wrong key = %d body=%s, want 503", readyRec.Code, readyRec.Body.String())
 	}
 }
 

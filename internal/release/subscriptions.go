@@ -57,7 +57,11 @@ func scanSubscriptionRow(scanner interface{ Scan(dest ...any) error }) (subscrip
 }
 
 func (s *Service) loadSubscriptionRow(ctx context.Context, id string) (subscriptionRow, error) {
-	row, err := scanSubscriptionRow(s.db.QueryRowContext(ctx, subscriptionSelectQuery+` WHERE id = ?`, id))
+	return s.loadSubscriptionRowWith(ctx, s.db, id)
+}
+
+func (s *Service) loadSubscriptionRowWith(ctx context.Context, q dbQueryer, id string) (subscriptionRow, error) {
+	row, err := scanSubscriptionRow(q.QueryRowContext(ctx, subscriptionSelectQuery+` WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return subscriptionRow{}, notFound("SUBSCRIPTION_NOT_FOUND", "未找到订阅 "+id)
 	}
@@ -68,7 +72,11 @@ func (s *Service) loadSubscriptionRow(ctx context.Context, id string) (subscript
 }
 
 func (s *Service) loadMembers(ctx context.Context, subscriptionID string) ([]SubscriptionMember, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return s.loadMembersWith(ctx, s.db, subscriptionID)
+}
+
+func (s *Service) loadMembersWith(ctx context.Context, q dbQueryer, subscriptionID string) ([]SubscriptionMember, error) {
+	rows, err := q.QueryContext(ctx, `
 SELECT instance_id, position, enabled, encrypted_overrides
 FROM members WHERE subscription_id = ? ORDER BY position ASC`, subscriptionID)
 	if err != nil {
@@ -122,8 +130,12 @@ FROM members WHERE subscription_id = ? ORDER BY position ASC`, subscriptionID)
 }
 
 func (s *Service) activeTokenMask(ctx context.Context, subscriptionID string) (string, error) {
+	return s.activeTokenMaskWith(ctx, s.db, subscriptionID)
+}
+
+func (s *Service) activeTokenMaskWith(ctx context.Context, q dbQueryer, subscriptionID string) (string, error) {
 	var mask string
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 SELECT mask FROM tokens
 WHERE subscription_id = ? AND kind = 'subscription' AND revoked_at IS NULL
 ORDER BY created_at DESC, rowid DESC LIMIT 1`, subscriptionID).Scan(&mask)
@@ -152,20 +164,27 @@ type inputDigestPayload struct {
 	Snapshot        []ReleaseInputSnapshotItem `json:"snapshot"`
 }
 
-func (s *Service) compilePreviewData(ctx context.Context, sub subscriptionRow, previewID string, now time.Time) (previewData, error) {
-	members, err := s.loadMembers(ctx, sub.ID)
+type previewInputs struct {
+	policy         []string
+	active         *ReleaseRecord
+	snapshot       []ReleaseInputSnapshotItem
+	compileModules []surge.ModuleInput
+}
+
+func (s *Service) loadPreviewInputsWith(ctx context.Context, q dbQueryer, sub subscriptionRow) (previewInputs, error) {
+	members, err := s.loadMembersWith(ctx, q, sub.ID)
 	if err != nil {
-		return previewData{}, err
+		return previewInputs{}, err
 	}
-	policy, err := s.GetPolicyAllowlist(ctx)
+	policy, err := s.getPolicyAllowlistWith(ctx, q)
 	if err != nil {
-		return previewData{}, internalError(err)
+		return previewInputs{}, internalError(err)
 	}
 	var active *ReleaseRecord
 	if sub.ActiveReleaseID != "" {
-		rel, err := s.loadReleaseRecord(ctx, sub.ActiveReleaseID)
+		rel, err := s.loadReleaseRecordWith(ctx, q, sub.ActiveReleaseID)
 		if err != nil {
-			return previewData{}, err
+			return previewInputs{}, err
 		}
 		active = &rel
 	}
@@ -176,17 +195,17 @@ func (s *Service) compilePreviewData(ctx context.Context, sub subscriptionRow, p
 	for _, member := range members {
 		mod, ok := modules[member.InstanceID]
 		if !ok {
-			row, err := s.loadModuleRow(ctx, member.InstanceID, false)
+			row, err := s.loadModuleRowWith(ctx, q, member.InstanceID, false)
 			if err != nil {
 				// A member pointing at a missing instance is a data integrity error.
 				if relErr, ok := err.(*Error); ok && relErr.Status == http.StatusNotFound {
-					return previewData{}, conflict("MEMBER_MODULE_MISSING", "订阅包含不存在的模块实例 "+member.InstanceID)
+					return previewInputs{}, conflict("MEMBER_MODULE_MISSING", "订阅包含不存在的模块实例 "+member.InstanceID)
 				}
-				return previewData{}, err
+				return previewInputs{}, err
 			}
-			mod, err = s.hydrateModule(ctx, row)
+			mod, err = s.hydrateModuleWith(ctx, q, row)
 			if err != nil {
-				return previewData{}, err
+				return previewInputs{}, err
 			}
 			modules[member.InstanceID] = mod
 		}
@@ -203,6 +222,10 @@ func (s *Service) compilePreviewData(ctx context.Context, sub subscriptionRow, p
 			}
 		}
 		enabled := member.Enabled && mod.Enabled
+		sourceURL := ""
+		if mod.Kind == "url" {
+			sourceURL = mod.MaskedURL
+		}
 		snapshot = append(snapshot, ReleaseInputSnapshotItem{
 			InstanceID:    mod.ID,
 			Alias:         mod.Alias,
@@ -214,11 +237,33 @@ func (s *Service) compilePreviewData(ctx context.Context, sub subscriptionRow, p
 			InstanceID:    mod.ID,
 			Alias:         mod.Alias,
 			Enabled:       enabled,
+			SourceURL:     sourceURL,
 			Raw:           []byte(mod.RawContent),
 			Arguments:     effective,
 			SensitiveArgs: mod.SensitiveArgs,
 		})
 	}
+	return previewInputs{
+		policy:         policy,
+		active:         active,
+		snapshot:       snapshot,
+		compileModules: compileModules,
+	}, nil
+}
+
+func (s *Service) compilePreviewData(ctx context.Context, sub subscriptionRow, previewID string, now time.Time) (previewData, error) {
+	inputs, err := s.loadPreviewInputsWith(ctx, s.db, sub)
+	if err != nil {
+		return previewData{}, err
+	}
+	return s.buildPreviewFromInputs(sub, inputs, previewID, now)
+}
+
+func (s *Service) buildPreviewFromInputs(sub subscriptionRow, inputs previewInputs, previewID string, now time.Time) (previewData, error) {
+	policy := inputs.policy
+	active := inputs.active
+	snapshot := inputs.snapshot
+	compileModules := inputs.compileModules
 
 	result, err := surge.Compile(surge.CompileRequest{
 		SubscriptionName: sub.Name,
@@ -345,6 +390,8 @@ func (s *Service) compilePreviewData(ctx context.Context, sub subscriptionRow, p
 			risk.ID = "risk-sens-" + r.InstanceID + "-" + r.ArgName
 		} else if r.Code == "EMPTY_MODULE" {
 			risk.ID = "risk-empty-module"
+		} else if r.Code == "DISABLE_CERT_VERIFY" {
+			risk.ID = "risk-disable-cert-verify"
 		}
 		risks = append(risks, risk)
 	}
@@ -466,15 +513,23 @@ func cronNames(scripts []artifactScript) []string {
 }
 
 func (s *Service) hydrateSubscription(ctx context.Context, row subscriptionRow) (Subscription, error) {
-	members, err := s.loadMembers(ctx, row.ID)
+	return s.hydrateSubscriptionWith(ctx, s.db, row)
+}
+
+func (s *Service) hydrateSubscriptionWith(ctx context.Context, q dbQueryer, row subscriptionRow) (Subscription, error) {
+	members, err := s.loadMembersWith(ctx, q, row.ID)
 	if err != nil {
 		return Subscription{}, err
 	}
-	mask, err := s.activeTokenMask(ctx, row.ID)
+	mask, err := s.activeTokenMaskWith(ctx, q, row.ID)
 	if err != nil {
 		return Subscription{}, err
 	}
-	compiled, err := s.compilePreviewData(ctx, row, "", s.now())
+	inputs, err := s.loadPreviewInputsWith(ctx, q, row)
+	if err != nil {
+		return Subscription{}, err
+	}
+	compiled, err := s.buildPreviewFromInputs(row, inputs, "", s.now())
 	if err != nil {
 		return Subscription{}, err
 	}
@@ -513,35 +568,77 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// SubscriptionFilter constrains subscription listing and pagination.
+type SubscriptionFilter struct {
+	Query  string
+	Limit  int
+	Offset int
+}
+
 // ListSubscriptions returns all subscriptions with live draft status.
 func (s *Service) ListSubscriptions(ctx context.Context) ([]Subscription, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM subscriptions ORDER BY created_at ASC, rowid ASC`)
+	subs, _, err := s.ListSubscriptionsFiltered(ctx, SubscriptionFilter{})
+	return subs, err
+}
+
+// ListSubscriptionsFiltered returns matching subscriptions with live draft status and total count before pagination.
+func (s *Service) ListSubscriptionsFiltered(ctx context.Context, f SubscriptionFilter) ([]Subscription, int, error) {
+	q := strings.TrimSpace(f.Query)
+	var conds []string
+	var args []any
+	if q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, "(name LIKE ? OR slug LIKE ?)")
+		args = append(args, like, like)
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM subscriptions`+where, args...).Scan(&total); err != nil {
+		return nil, 0, internalError(err)
+	}
+	query := `SELECT id FROM subscriptions` + where + ` ORDER BY created_at ASC, rowid ASC`
+	queryArgs := append([]any{}, args...)
+	if f.Limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		offset := f.Offset
+		if offset < 0 {
+			offset = 0
+		}
+		queryArgs = append(queryArgs, f.Limit, offset)
+	} else if f.Offset > 0 {
+		query += ` LIMIT -1 OFFSET ?`
+		queryArgs = append(queryArgs, f.Offset)
+	}
+	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
-		return nil, internalError(err)
+		return nil, 0, internalError(err)
 	}
 	ids := make([]string, 0)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
-			return nil, internalError(err)
+			return nil, 0, internalError(err)
 		}
 		ids = append(ids, id)
 	}
 	err = rows.Err()
 	_ = rows.Close()
 	if err != nil {
-		return nil, internalError(err)
+		return nil, 0, internalError(err)
 	}
 	subs := make([]Subscription, 0, len(ids))
 	for _, id := range ids {
 		sub, err := s.GetSubscription(ctx, id)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		subs = append(subs, sub)
 	}
-	return subs, nil
+	return subs, total, nil
 }
 
 // GetSubscription returns a hydrated subscription.
@@ -747,7 +844,7 @@ VALUES (?, ?, ?, ?, ?, 1)`,
 			return Subscription{}, internalError(err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE subscriptions SET draft_revision = draft_revision + 1, updated_at = ? WHERE id = ?`, now, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE subscriptions SET draft_revision = draft_revision + 1, manual_draft = 1, updated_at = ? WHERE id = ?`, now, id); err != nil {
 		return Subscription{}, internalError(err)
 	}
 	if err := s.recordAuditWith(ctx, tx, actor, "subscription.members_put", "subscription", id, row.Name, "success",
@@ -801,15 +898,30 @@ VALUES (?, 'subscription', ?, '', ?, ?, '[]', ?)`, tokenID, id, hash, mask, now)
 	return RotateTokenResponse{Subscription: sub, OneTimeDownloadURL: s.downloadURL(rawToken, row.Slug)}, nil
 }
 
-// CreatePreview compiles and persists an immutable preview.
+// CreatePreview reads pinned inputs in a consistent read-only transaction,
+// compiles outside the transaction, and persists an immutable preview.
 func (s *Service) CreatePreview(ctx context.Context, actor, subscriptionID string) (SubscriptionPreview, error) {
-	row, err := s.loadSubscriptionRow(ctx, subscriptionID)
+	rtx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
+		return SubscriptionPreview{}, internalError(err)
+	}
+	row, err := s.loadSubscriptionRowWith(ctx, rtx, subscriptionID)
+	if err != nil {
+		_ = rtx.Rollback()
 		return SubscriptionPreview{}, err
 	}
+	inputs, err := s.loadPreviewInputsWith(ctx, rtx, row)
+	if err != nil {
+		_ = rtx.Rollback()
+		return SubscriptionPreview{}, err
+	}
+	if err := rtx.Commit(); err != nil {
+		return SubscriptionPreview{}, internalError(err)
+	}
+
 	now := s.now()
 	previewID := newID("prev_", 8)
-	data, err := s.compilePreviewData(ctx, row, previewID, now)
+	data, err := s.buildPreviewFromInputs(row, inputs, previewID, now)
 	if err != nil {
 		return SubscriptionPreview{}, err
 	}
@@ -852,10 +964,14 @@ type storedPreview struct {
 }
 
 func (s *Service) loadStoredPreview(ctx context.Context, previewID, subscriptionID string) (storedPreview, error) {
+	return s.loadStoredPreviewWith(ctx, s.db, previewID, subscriptionID)
+}
+
+func (s *Service) loadStoredPreviewWith(ctx context.Context, q dbQueryer, previewID, subscriptionID string) (storedPreview, error) {
 	var p storedPreview
 	var diagnosticsJSON, diffJSON, summaryJSON, risksJSON, expiresRaw, createdAt string
 	var blocked, unchanged int
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 SELECT id, subscription_id, input_digest, artifact_digest, diagnostics_json, diff_json, encrypted_artifact,
        expires_at, change_summary_json, risks_json, blocked, unchanged_from_active, created_at
 FROM previews WHERE id = ? AND subscription_id = ?`, previewID, subscriptionID).Scan(
@@ -894,9 +1010,18 @@ FROM previews WHERE id = ? AND subscription_id = ?`, previewID, subscriptionID).
 // PublishRelease atomically activates a previously previewed artifact.
 func (s *Service) PublishRelease(ctx context.Context, actor, subscriptionID string, req PublishRequest) (PublishResponse, error) {
 	scope := "publish:" + subscriptionID
+	now := s.now()
+	nowStr := formatTime(now)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return PublishResponse{}, internalError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	if req.IdempotencyKey != "" {
 		var cached string
-		err := s.db.QueryRowContext(ctx, `SELECT response_json FROM idempotency_keys WHERE scope = ? AND key = ?`, scope, req.IdempotencyKey).Scan(&cached)
+		err := tx.QueryRowContext(ctx, `SELECT response_json FROM idempotency_keys WHERE scope = ? AND key = ?`, scope, req.IdempotencyKey).Scan(&cached)
 		if err == nil {
 			var resp PublishResponse
 			if json.Unmarshal([]byte(cached), &resp) == nil {
@@ -906,22 +1031,25 @@ func (s *Service) PublishRelease(ctx context.Context, actor, subscriptionID stri
 			return PublishResponse{}, internalError(err)
 		}
 	}
-	row, err := s.loadSubscriptionRow(ctx, subscriptionID)
+	row, err := s.loadSubscriptionRowWith(ctx, tx, subscriptionID)
 	if err != nil {
 		return PublishResponse{}, err
 	}
-	stored, err := s.loadStoredPreview(ctx, req.PreviewID, subscriptionID)
+	stored, err := s.loadStoredPreviewWith(ctx, tx, req.PreviewID, subscriptionID)
 	if err != nil {
 		return PublishResponse{}, err
 	}
-	now := s.now()
 	if !stored.ExpiresAt.After(now) {
 		return PublishResponse{}, conflict("PREVIEW_EXPIRED", "当前预览已过期，请重新生成预览后再发布")
 	}
 	if stored.InputDigest != req.ExpectedInputDigest || stored.ArtifactDigest != req.ExpectedArtifactDigest {
 		return PublishResponse{}, conflict("PREVIEW_STALE", "草稿或上游版本在预览后发生变化，已阻止使用过期预览覆盖线上发布。请刷新预览后再试。")
 	}
-	current, err := s.compilePreviewData(ctx, row, stored.ID, now)
+	inputs, err := s.loadPreviewInputsWith(ctx, tx, row)
+	if err != nil {
+		return PublishResponse{}, err
+	}
+	current, err := s.buildPreviewFromInputs(row, inputs, stored.ID, now)
 	if err != nil {
 		return PublishResponse{}, err
 	}
@@ -941,30 +1069,32 @@ func (s *Service) PublishRelease(ctx context.Context, actor, subscriptionID stri
 		}
 	}
 
-	if row.ActiveReleaseID != "" && stored.ArtifactDigest != "" {
-		active, err := s.loadReleaseRecord(ctx, row.ActiveReleaseID)
+	if inputs.active != nil && stored.ArtifactDigest != "" && inputs.active.SHA256 == stored.ArtifactDigest {
+		if _, err := tx.ExecContext(ctx, `UPDATE subscriptions SET updated_at = ?, manual_draft = 0 WHERE id = ?`, nowStr, subscriptionID); err != nil {
+			return PublishResponse{}, internalError(err)
+		}
+		if err := s.recordAuditWith(ctx, tx, actor, "subscription.release_skip_duplicate", "subscription", subscriptionID, row.Name, "success", "产物哈希与当前线上版本一致，跳过重复发布"); err != nil {
+			return PublishResponse{}, internalError(err)
+		}
+		updatedRow, err := s.loadSubscriptionRowWith(ctx, tx, subscriptionID)
 		if err != nil {
 			return PublishResponse{}, err
 		}
-		if active.SHA256 == stored.ArtifactDigest {
-			nowStr := formatTime(now)
-			if _, err := s.db.ExecContext(ctx, `UPDATE subscriptions SET updated_at = ?, manual_draft = 0 WHERE id = ?`, nowStr, subscriptionID); err != nil {
-				return PublishResponse{}, internalError(err)
-			}
-			_ = s.recordAudit(ctx, actor, "subscription.release_skip_duplicate", "subscription", subscriptionID, row.Name, "success", "产物哈希与当前线上版本一致，跳过重复发布")
-			sub, err := s.GetSubscription(ctx, subscriptionID)
-			if err != nil {
-				return PublishResponse{}, err
-			}
-			activeCopy := active
-			resp := PublishResponse{Subscription: sub, Release: &activeCopy, SkippedDuplicate: true}
-			s.cacheIdempotency(ctx, scope, req.IdempotencyKey, resp)
-			return resp, nil
+		sub, err := s.hydrateSubscriptionWith(ctx, tx, updatedRow)
+		if err != nil {
+			return PublishResponse{}, err
 		}
+		activeCopy := *inputs.active
+		resp := PublishResponse{Subscription: sub, Release: &activeCopy, SkippedDuplicate: true}
+		s.cacheIdempotencyWith(ctx, tx, scope, req.IdempotencyKey, resp)
+		if err := tx.Commit(); err != nil {
+			return PublishResponse{}, internalError(err)
+		}
+		return resp, nil
 	}
 
 	var seq int
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM releases WHERE subscription_id = ?`, subscriptionID).Scan(&seq); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM releases WHERE subscription_id = ?`, subscriptionID).Scan(&seq); err != nil {
 		return PublishResponse{}, internalError(err)
 	}
 	releaseID := fmt.Sprintf("rel_%s_%d_%s", row.Slug, seq, randomHex(2))
@@ -974,12 +1104,6 @@ func (s *Service) PublishRelease(ctx context.Context, actor, subscriptionID stri
 		return PublishResponse{}, internalError(err)
 	}
 	sourceVersions, _ := json.Marshal(current.inputSnapshot)
-	nowStr := formatTime(now)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return PublishResponse{}, internalError(err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO releases (id, subscription_id, seq, encrypted_artifact, encrypted_input_snapshot, key_version,
   sha256, source_versions_json, pinned, created_by, rollback_from_release_id, created_at)
@@ -998,19 +1122,23 @@ VALUES (?, ?, ?, ?, ?, 1, ?, ?, 0, ?, NULL, ?)`,
 		fmt.Sprintf("原子发布版本 #%d（SHA-256 %s）", seq, shortSHA(stored.ArtifactDigest))); err != nil {
 		return PublishResponse{}, internalError(err)
 	}
-	if err := tx.Commit(); err != nil {
-		return PublishResponse{}, internalError(err)
-	}
-	sub, err := s.GetSubscription(ctx, subscriptionID)
+	updatedRow, err := s.loadSubscriptionRowWith(ctx, tx, subscriptionID)
 	if err != nil {
 		return PublishResponse{}, err
 	}
-	rel, err := s.loadReleaseRecord(ctx, releaseID)
+	sub, err := s.hydrateSubscriptionWith(ctx, tx, updatedRow)
+	if err != nil {
+		return PublishResponse{}, err
+	}
+	rel, err := s.loadReleaseRecordWith(ctx, tx, releaseID)
 	if err != nil {
 		return PublishResponse{}, err
 	}
 	resp := PublishResponse{Subscription: sub, Release: &rel, SkippedDuplicate: false}
-	s.cacheIdempotency(ctx, scope, req.IdempotencyKey, resp)
+	s.cacheIdempotencyWith(ctx, tx, scope, req.IdempotencyKey, resp)
+	if err := tx.Commit(); err != nil {
+		return PublishResponse{}, internalError(err)
+	}
 	return resp, nil
 }
 
@@ -1079,7 +1207,7 @@ func shortSHA(sha string) string {
 	return sha
 }
 
-func (s *Service) cacheIdempotency(ctx context.Context, scope, key string, resp PublishResponse) {
+func (s *Service) cacheIdempotencyWith(ctx context.Context, q dbQueryer, scope, key string, resp PublishResponse) {
 	if strings.TrimSpace(key) == "" {
 		return
 	}
@@ -1087,7 +1215,7 @@ func (s *Service) cacheIdempotency(ctx context.Context, scope, key string, resp 
 	if err != nil {
 		return
 	}
-	_, _ = s.db.ExecContext(ctx, `
+	_, _ = q.ExecContext(ctx, `
 INSERT INTO idempotency_keys (scope, key, response_json, created_at) VALUES (?, ?, ?, ?)
 ON CONFLICT(scope, key) DO UPDATE SET response_json = excluded.response_json`,
 		scope, key, string(encoded), formatTime(s.now()))
@@ -1142,7 +1270,11 @@ func (s *Service) scanRelease(scanner interface{ Scan(dest ...any) error }) (Rel
 }
 
 func (s *Service) loadReleaseRecord(ctx context.Context, releaseID string) (ReleaseRecord, error) {
-	rec, err := s.scanRelease(s.db.QueryRowContext(ctx, releaseSelectQuery+` WHERE r.id = ?`, releaseID))
+	return s.loadReleaseRecordWith(ctx, s.db, releaseID)
+}
+
+func (s *Service) loadReleaseRecordWith(ctx context.Context, q dbQueryer, releaseID string) (ReleaseRecord, error) {
+	rec, err := s.scanRelease(q.QueryRowContext(ctx, releaseSelectQuery+` WHERE r.id = ?`, releaseID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReleaseRecord{}, notFound("RELEASE_NOT_FOUND", "未找到指定发布记录")
 	}
@@ -1154,26 +1286,48 @@ func (s *Service) loadReleaseRecord(ctx context.Context, releaseID string) (Rele
 
 // ListReleases returns releases for a subscription newest first.
 func (s *Service) ListReleases(ctx context.Context, subscriptionID string) ([]ReleaseRecord, error) {
+	records, _, err := s.ListReleasesPaged(ctx, subscriptionID, 0, 0)
+	return records, err
+}
+
+// ListReleasesPaged returns releases for a subscription newest first and total count before pagination.
+func (s *Service) ListReleasesPaged(ctx context.Context, subscriptionID string, limit, offset int) ([]ReleaseRecord, int, error) {
 	if _, err := s.loadSubscriptionRow(ctx, subscriptionID); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	rows, err := s.db.QueryContext(ctx, releaseSelectQuery+` WHERE r.subscription_id = ? ORDER BY r.seq DESC`, subscriptionID)
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM releases WHERE subscription_id = ?`, subscriptionID).Scan(&total); err != nil {
+		return nil, 0, internalError(err)
+	}
+	query := releaseSelectQuery + ` WHERE r.subscription_id = ? ORDER BY r.seq DESC`
+	args := []any{subscriptionID}
+	if limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		if offset < 0 {
+			offset = 0
+		}
+		args = append(args, limit, offset)
+	} else if offset > 0 {
+		query += ` LIMIT -1 OFFSET ?`
+		args = append(args, offset)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, internalError(err)
+		return nil, 0, internalError(err)
 	}
 	defer func() { _ = rows.Close() }()
 	records := make([]ReleaseRecord, 0)
 	for rows.Next() {
 		rec, err := s.scanRelease(rows)
 		if err != nil {
-			return nil, internalError(err)
+			return nil, 0, internalError(err)
 		}
 		records = append(records, rec)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, internalError(err)
+		return nil, 0, internalError(err)
 	}
-	return records, nil
+	return records, total, nil
 }
 
 // TogglePinRelease toggles pinned state of a release.
@@ -1208,11 +1362,17 @@ func (s *Service) TogglePinRelease(ctx context.Context, actor, subscriptionID, r
 
 // RollbackSubscription copies a historical artifact into a new active release.
 func (s *Service) RollbackSubscription(ctx context.Context, actor, subscriptionID, targetReleaseID string) (RollbackResponse, error) {
-	row, err := s.loadSubscriptionRow(ctx, subscriptionID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RollbackResponse{}, internalError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	row, err := s.loadSubscriptionRowWith(ctx, tx, subscriptionID)
 	if err != nil {
 		return RollbackResponse{}, err
 	}
-	target, err := s.loadReleaseRecord(ctx, targetReleaseID)
+	target, err := s.loadReleaseRecordWith(ctx, tx, targetReleaseID)
 	if err != nil {
 		return RollbackResponse{}, err
 	}
@@ -1221,23 +1381,18 @@ func (s *Service) RollbackSubscription(ctx context.Context, actor, subscriptionI
 	}
 	var encryptedArtifact, encryptedSnapshot []byte
 	var sha, sourceVersions string
-	err = s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 SELECT encrypted_artifact, encrypted_input_snapshot, sha256, source_versions_json
 FROM releases WHERE id = ?`, targetReleaseID).Scan(&encryptedArtifact, &encryptedSnapshot, &sha, &sourceVersions)
 	if err != nil {
 		return RollbackResponse{}, internalError(err)
 	}
 	var seq int
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM releases WHERE subscription_id = ?`, subscriptionID).Scan(&seq); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM releases WHERE subscription_id = ?`, subscriptionID).Scan(&seq); err != nil {
 		return RollbackResponse{}, internalError(err)
 	}
 	releaseID := fmt.Sprintf("rel_%s_%d_%s", row.Slug, seq, randomHex(2))
 	now := formatTime(s.now())
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return RollbackResponse{}, internalError(err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO releases (id, subscription_id, seq, encrypted_artifact, encrypted_input_snapshot, key_version,
   sha256, source_versions_json, pinned, created_by, rollback_from_release_id, created_at)

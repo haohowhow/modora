@@ -1,14 +1,16 @@
 package main
 
 import (
-	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -49,13 +51,28 @@ func main() {
 			logger.Error("admin command failed", "error", err)
 			os.Exit(1)
 		}
+	case "backup":
+		if err := runBackup(os.Args[2:], logger); err != nil {
+			logger.Error("backup failed", "error", err)
+			os.Exit(1)
+		}
+	case "restore":
+		if err := runRestore(os.Args[2:], logger); err != nil {
+			logger.Error("restore failed", "error", err)
+			os.Exit(1)
+		}
+	case "verify":
+		if err := runVerify(); err != nil {
+			logger.Error("verify failed", "error", err)
+			os.Exit(1)
+		}
 	case "serve":
 		if err := runServe(logger); err != nil {
 			logger.Error("server exited with error", "error", err)
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "usage: modora [serve|migrate|admin init|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: modora [serve|migrate|admin init|backup|restore|verify|version]\n")
 		os.Exit(2)
 	}
 }
@@ -106,19 +123,276 @@ func runAdmin(args []string) error {
 	}
 	password := os.Getenv("MODORA_ADMIN_PASSWORD")
 	if password == "" {
-		fmt.Fprint(os.Stderr, "Admin password (min 8 chars): ")
-		reader := bufio.NewReader(os.Stdin)
-		line, err := reader.ReadString('\n')
-		if err != nil && len(line) == 0 {
-			return fmt.Errorf("read password: %w", err)
+		var err error
+		password, err = readAdminPassword()
+		if err != nil {
+			return err
 		}
-		password = strings.TrimRight(line, "\r\n")
 	}
 	if err := authSvc.InitAdmin(context.Background(), "admin", password); err != nil {
 		return err
 	}
 	fmt.Println("administrator initialized")
 	return nil
+}
+
+func runBackup(args []string, logger *slog.Logger) error {
+	var encrypt bool
+	var outPath string
+	for _, arg := range args {
+		switch arg {
+		case "--encrypt":
+			encrypt = true
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("unknown flag %q (usage: modora backup <output-path> [--encrypt])", arg)
+			}
+			if outPath != "" {
+				return fmt.Errorf("unexpected extra argument %q (usage: modora backup <output-path> [--encrypt])", arg)
+			}
+			outPath = arg
+		}
+	}
+	if outPath == "" {
+		return errors.New("usage: modora backup <output-path> [--encrypt]")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(cfg.DBPath); err != nil {
+		return fmt.Errorf("stat database %q: %w", cfg.DBPath, err)
+	}
+	if _, err := os.Stat(outPath); err == nil {
+		return fmt.Errorf("backup destination %q already exists", outPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat backup destination %q: %w", outPath, err)
+	}
+
+	var box *secret.Box
+	if encrypt {
+		if cfg.KeyFile == "" {
+			return errors.New("MODORA_KEY_FILE is required for --encrypt backups")
+		}
+		if ks := auth.ValidateKeyFile(cfg.KeyFile); !ks.Valid {
+			return fmt.Errorf("invalid MODORA_KEY_FILE %q: %s", cfg.KeyFile, ks.Error)
+		}
+		box, err = secret.Load(cfg.KeyFile)
+		if err != nil {
+			return fmt.Errorf("load encryption key: %w", err)
+		}
+	}
+
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+
+	ctx := context.Background()
+	if !encrypt {
+		if err := st.Backup(ctx, outPath); err != nil {
+			return err
+		}
+		logger.Info("backup completed", "path", outPath, "encrypted", false)
+		return nil
+	}
+
+	dir := filepath.Dir(outPath)
+	if dir != "." && dir != "" {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return fmt.Errorf("create backup directory %q: %w", dir, err)
+		}
+	}
+	tmpPlainFile, err := os.CreateTemp(dir, ".modora-plain-*.db")
+	if err != nil {
+		return fmt.Errorf("create temp plaintext snapshot: %w", err)
+	}
+	tmpPlain := tmpPlainFile.Name()
+	_ = tmpPlainFile.Close()
+	_ = os.Remove(tmpPlain)
+	defer func() { _ = os.Remove(tmpPlain) }()
+
+	if err := st.Backup(ctx, tmpPlain); err != nil {
+		return err
+	}
+	plainBytes, err := os.ReadFile(tmpPlain)
+	if err != nil {
+		return fmt.Errorf("read temp snapshot: %w", err)
+	}
+	cipherBytes, err := box.Encrypt(plainBytes)
+	if err != nil {
+		return fmt.Errorf("encrypt backup: %w", err)
+	}
+	tmpEncFile, err := os.CreateTemp(dir, ".modora-enc-*.bin")
+	if err != nil {
+		return fmt.Errorf("create temp encrypted backup: %w", err)
+	}
+	tmpEnc := tmpEncFile.Name()
+	cleanupEnc := true
+	defer func() {
+		if cleanupEnc {
+			_ = os.Remove(tmpEnc)
+		}
+	}()
+	if _, err := tmpEncFile.Write(cipherBytes); err != nil {
+		_ = tmpEncFile.Close()
+		return fmt.Errorf("write encrypted backup: %w", err)
+	}
+	if err := tmpEncFile.Close(); err != nil {
+		return fmt.Errorf("close encrypted backup: %w", err)
+	}
+	if err := os.Chmod(tmpEnc, 0o600); err != nil {
+		return fmt.Errorf("chmod encrypted backup: %w", err)
+	}
+	if err := os.Rename(tmpEnc, outPath); err != nil {
+		return fmt.Errorf("finalize encrypted backup: %w", err)
+	}
+	cleanupEnc = false
+	logger.Info("backup completed", "path", outPath, "encrypted", true)
+	return nil
+}
+
+func runRestore(args []string, logger *slog.Logger) error {
+	var decrypt, force bool
+	var srcPath string
+	for _, arg := range args {
+		switch arg {
+		case "--decrypt":
+			decrypt = true
+		case "--force":
+			force = true
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("unknown flag %q (usage: modora restore <backup-path> [--decrypt] [--force])", arg)
+			}
+			if srcPath != "" {
+				return fmt.Errorf("unexpected extra argument %q (usage: modora restore <backup-path> [--decrypt] [--force])", arg)
+			}
+			srcPath = arg
+		}
+	}
+	if srcPath == "" {
+		return errors.New("usage: modora restore <backup-path> [--decrypt] [--force]")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if !force {
+		if _, err := os.Stat(cfg.DBPath); err == nil {
+			return fmt.Errorf("database %q already exists; pass --force to overwrite", cfg.DBPath)
+		}
+	}
+
+	var box *secret.Box
+	if cfg.KeyFile != "" {
+		if ks := auth.ValidateKeyFile(cfg.KeyFile); !ks.Valid {
+			return fmt.Errorf("invalid MODORA_KEY_FILE %q: %s", cfg.KeyFile, ks.Error)
+		}
+		box, err = secret.Load(cfg.KeyFile)
+		if err != nil {
+			return fmt.Errorf("load encryption key: %w", err)
+		}
+	}
+	if decrypt && box == nil {
+		return errors.New("MODORA_KEY_FILE is required for --decrypt restores")
+	}
+
+	dbDir := filepath.Dir(cfg.DBPath)
+	if dbDir != "." && dbDir != "" {
+		if err := os.MkdirAll(dbDir, 0o750); err != nil {
+			return fmt.Errorf("create db directory %q: %w", dbDir, err)
+		}
+	}
+	tmpFile, err := os.CreateTemp(dbDir, ".modora-restore-*.db")
+	if err != nil {
+		return fmt.Errorf("create temp restore file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+		_ = os.Remove(tmpPath + "-wal")
+		_ = os.Remove(tmpPath + "-shm")
+	}()
+
+	if decrypt {
+		cipherBytes, err := os.ReadFile(srcPath)
+		if err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("read backup file: %w", err)
+		}
+		plainBytes, err := box.Decrypt(cipherBytes)
+		if err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("decrypt backup: %w", err)
+		}
+		if _, err := tmpFile.Write(plainBytes); err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("write restored db: %w", err)
+		}
+		if err := tmpFile.Close(); err != nil {
+			return fmt.Errorf("close restored db: %w", err)
+		}
+	} else {
+		in, err := os.Open(srcPath)
+		if err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("open backup file: %w", err)
+		}
+		_, copyErr := io.Copy(tmpFile, in)
+		_ = in.Close()
+		closeErr := tmpFile.Close()
+		if copyErr != nil {
+			return fmt.Errorf("copy backup file: %w", copyErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close restored db: %w", closeErr)
+		}
+	}
+
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return fmt.Errorf("chmod restored db: %w", err)
+	}
+	report, err := store.InspectBackupOrDB(context.Background(), tmpPath, box)
+	if err != nil {
+		return fmt.Errorf("restore validation failed: %w", err)
+	}
+	_ = os.Remove(cfg.DBPath + "-wal")
+	_ = os.Remove(cfg.DBPath + "-shm")
+	if err := os.Rename(tmpPath, cfg.DBPath); err != nil {
+		return fmt.Errorf("replace database file: %w", err)
+	}
+	cleanup = false
+	logger.Info("restore completed", "db", cfg.DBPath, "schema_version", report.SchemaVersion, "instances", report.InstanceCount, "subscriptions", report.SubscriptionCount)
+	return nil
+}
+
+func runVerify() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(cfg.DBPath); err != nil {
+		return fmt.Errorf("stat database %q: %w", cfg.DBPath, err)
+	}
+	var box *secret.Box
+	if cfg.KeyFile != "" {
+		if ks := auth.ValidateKeyFile(cfg.KeyFile); !ks.Valid {
+			return fmt.Errorf("invalid MODORA_KEY_FILE %q: %s", cfg.KeyFile, ks.Error)
+		}
+		box, err = secret.Load(cfg.KeyFile)
+		if err != nil {
+			return fmt.Errorf("load encryption key: %w", err)
+		}
+	}
+	report, inspectErr := store.InspectBackupOrDB(context.Background(), cfg.DBPath, box)
+	encoded, _ := json.MarshalIndent(report, "", "  ")
+	fmt.Println(string(encoded))
+	return inspectErr
 }
 
 func effectivePublicURL(cfg config.Config) string {
@@ -166,6 +440,9 @@ func runServe(logger *slog.Logger) error {
 	}
 	if applied > 0 {
 		logger.Info("applied pending migrations on startup", "count", applied)
+	}
+	if err := st.VerifyOrInitKeyCanary(context.Background(), box, cfg.KeyFile != ""); err != nil {
+		return fmt.Errorf("verify encryption key against database: %w", err)
 	}
 
 	authSvc := auth.NewService(st.DB(), time.Now)
@@ -235,6 +512,8 @@ func runServe(logger *slog.Logger) error {
 		Build:      config.CurrentBuildInfo(),
 		Store:      st,
 		KeyFile:    cfg.KeyFile,
+		Box:        box,
+		Logger:     logger,
 		WebAssets:  assets,
 		Unattended: unattendedSvc,
 		Auth:       authSvc,

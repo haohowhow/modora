@@ -65,6 +65,9 @@ func Load(path string) (*Box, error) {
 	return New(raw)
 }
 
+// KeyVersion returns the active encryption key version identifier.
+func (b *Box) KeyVersion() int { return 1 }
+
 // Encrypt returns nonce||ciphertext for plaintext.
 func (b *Box) Encrypt(plaintext []byte) ([]byte, error) {
 	if b == nil || b.aead == nil {

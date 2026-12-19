@@ -26,11 +26,30 @@ import type {
   SubscriptionPreview,
 } from '../types/domain'
 
+function readCookie(name: string): string | undefined {
+  if (typeof document === 'undefined' || !document.cookie) return undefined
+  const prefix = `${name}=`
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim()
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length))
+    }
+  }
+  return undefined
+}
+
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
+  }
+  const method = (init.method ?? 'GET').toUpperCase()
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && !headers.has('X-CSRF-Token')) {
+    const csrfToken = readCookie('modora_csrf')
+    if (csrfToken) {
+      headers.set('X-CSRF-Token', csrfToken)
+    }
   }
 
   const res = await fetch(path, {
@@ -43,19 +62,22 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     let code = `HTTP_${res.status}`
     let message = `请求失败 (${res.status})`
     let requestId: string | undefined
+    let details: Record<string, unknown> | undefined
     try {
       const payload = (await res.json()) as {
         code?: string
         message?: string
         request_id?: string
+        details?: Record<string, unknown>
       }
       if (payload.code) code = payload.code
       if (payload.message) message = payload.message
       if (payload.request_id) requestId = payload.request_id
+      if (payload.details && typeof payload.details === 'object') details = payload.details
     } catch {
       // ignore non-json error body
     }
-    throw new ApiError(res.status, code, message, requestId)
+    throw new ApiError(res.status, code, message, requestId, details)
   }
 
   if (res.status === 204) {

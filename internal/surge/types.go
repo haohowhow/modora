@@ -5,6 +5,9 @@
 // database I/O.
 package surge
 
+// MaxOutputBytes caps the compiled .sgmodule artifact size (2 MiB).
+const MaxOutputBytes = 2 * 1024 * 1024
+
 // Severity indicates whether a diagnostic blocks publishing.
 type Severity string
 
@@ -57,7 +60,9 @@ type ParsedModule struct {
 	UpstreamDesc         string
 	ArgumentsDesc        string
 	System               string
+	SystemLine           int
 	Requirement          string
+	RequirementLine      int
 	ArgumentDefs         []ArgumentDef
 	InvalidArgumentDecls []InvalidArgumentDecl
 	Placeholders         []PlaceholderRef
@@ -74,11 +79,21 @@ type Risk struct {
 	Detail        string `json:"detail"`
 }
 
+// SourceMapping maps a line in the compiled output back to its source module line.
+type SourceMapping struct {
+	OutputLine    int    `json:"output_line"`
+	Section       string `json:"section"`
+	InstanceID    string `json:"instance_id"`
+	InstanceAlias string `json:"instance_alias"`
+	SourceLine    int    `json:"source_line"`
+}
+
 // ModuleInput is an immutable snapshot of a single module instance passed into Compile.
 type ModuleInput struct {
 	InstanceID    string
 	Alias         string
 	Enabled       bool
+	SourceURL     string
 	Raw           []byte
 	Arguments     map[string]string
 	SensitiveArgs []string
@@ -95,10 +110,11 @@ type CompileRequest struct {
 
 // CompileResult holds the rendered Surge module output and all diagnostics.
 type CompileResult struct {
-	Output      []byte       `json:"-"`
-	SHA256      string       `json:"sha256"`
-	Diagnostics []Diagnostic `json:"diagnostics"`
-	Risks       []Risk       `json:"risks,omitempty"`
+	Output      []byte          `json:"-"`
+	SHA256      string          `json:"sha256"`
+	Diagnostics []Diagnostic    `json:"diagnostics"`
+	Risks       []Risk          `json:"risks,omitempty"`
+	SourceMap   []SourceMapping `json:"source_map,omitempty"`
 }
 
 // HasBlockingErrors reports whether any diagnostic has error severity.

@@ -20,6 +20,105 @@ var (
 	sensitiveRE    = regexp.MustCompile(`(?i)(token|secret|password|apikey|api_key|cookie|auth)`)
 )
 
+// splitTopLevelComma splits s on commas that are not inside quotes or braces.
+// Returns malformed=true if quotes or braces remain unclosed at the end.
+func splitTopLevelComma(s string) ([]string, bool) {
+	var parts []string
+	var cur strings.Builder
+	var quote rune
+	escaped := false
+	braceDepth := 0
+	malformed := false
+	for _, r := range s {
+		if quote != 0 {
+			cur.WriteRune(r)
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch {
+		case r == '"' || r == '\'':
+			quote = r
+			cur.WriteRune(r)
+		case r == '{':
+			braceDepth++
+			cur.WriteRune(r)
+		case r == '}':
+			if braceDepth == 0 {
+				malformed = true
+			} else {
+				braceDepth--
+			}
+			cur.WriteRune(r)
+		case r == ',' && braceDepth == 0:
+			parts = append(parts, cur.String())
+			cur.Reset()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if quote != 0 || braceDepth != 0 {
+		malformed = true
+	}
+	parts = append(parts, cur.String())
+	return parts, malformed
+}
+
+// splitRuleFields splits a [Rule] line on top-level commas, respecting (...) and quotes.
+func splitRuleFields(s string) []string {
+	var parts []string
+	var cur strings.Builder
+	var quote rune
+	escaped := false
+	parenDepth := 0
+	for _, r := range s {
+		if quote != 0 {
+			cur.WriteRune(r)
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch {
+		case r == '"' || r == '\'':
+			quote = r
+			cur.WriteRune(r)
+		case r == '(':
+			parenDepth++
+			cur.WriteRune(r)
+		case r == ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			cur.WriteRune(r)
+		case r == ',' && parenDepth == 0:
+			parts = append(parts, cur.String())
+			cur.Reset()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	parts = append(parts, cur.String())
+	return parts
+}
+
 // Parse extracts metadata, argument declarations, placeholders, and sections.
 func Parse(raw string) ParsedModule {
 	parsed := ParsedModule{
@@ -60,12 +159,20 @@ func Parse(raw string) ParsedModule {
 					parsed.ArgumentsDesc = strings.TrimSpace(value)
 				case "system":
 					parsed.System = strings.TrimSpace(value)
+					parsed.SystemLine = lineNumber
 				case "requirement":
 					parsed.Requirement = strings.TrimSpace(value)
+					parsed.RequirementLine = lineNumber
 				case "arguments":
-					for _, part := range strings.Split(value, ",") {
+					if strings.TrimSpace(value) == "" {
+						continue
+					}
+					parts, malformed := splitTopLevelComma(value)
+					invalidBefore := len(invalid)
+					for _, part := range parts {
 						entry := strings.TrimSpace(part)
 						if entry == "" {
+							invalid = append(invalid, InvalidArgumentDecl{Raw: "", Line: lineNumber})
 							continue
 						}
 						colon := strings.Index(entry, ":")
@@ -88,6 +195,9 @@ func Parse(raw string) ParsedModule {
 							argOrder = append(argOrder, name)
 						}
 						argMap[name] = def
+					}
+					if malformed && len(invalid) == invalidBefore {
+						invalid = append(invalid, InvalidArgumentDecl{Raw: strings.TrimSpace(value), Line: lineNumber})
 					}
 				}
 			}

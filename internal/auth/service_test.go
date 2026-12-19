@@ -118,3 +118,38 @@ func TestSubscriptionTokenHelper(t *testing.T) {
 		t.Fatalf("token parts mismatch: raw=%q hash=%q mask=%q", raw, hash, mask)
 	}
 }
+
+func TestCSRFAndLoginRateLimiter(t *testing.T) {
+	tok := CSRFTokenForSession("sess_abc")
+	if tok == "" || !ValidateCSRFToken("sess_abc", tok) {
+		t.Fatalf("expected valid CSRF token for session")
+	}
+	if ValidateCSRFToken("sess_abc", "wrong") || ValidateCSRFToken("sess_other", tok) || ValidateCSRFToken("", tok) {
+		t.Fatal("invalid CSRF token unexpectedly accepted")
+	}
+
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	limiter := NewLoginRateLimiter(2, 3, time.Minute, func() time.Time { return now })
+	if ok, _ := limiter.Allow("1.2.3.4"); !ok {
+		t.Fatal("expected initial login allowed")
+	}
+	limiter.RecordFailure("1.2.3.4")
+	limiter.RecordFailure("1.2.3.4")
+	if ok, wait := limiter.Allow("1.2.3.4"); ok || wait <= 0 {
+		t.Fatalf("expected rate limit after 2 failures: ok=%v wait=%v", ok, wait)
+	}
+	// Reset clears per-IP history.
+	limiter.Reset("1.2.3.4")
+	if ok, _ := limiter.Allow("1.2.3.4"); !ok {
+		t.Fatal("expected allowed after Reset")
+	}
+	// Window expiry clears global history too.
+	limiter.RecordFailure("5.6.7.8")
+	if ok, _ := limiter.Allow("9.9.9.9"); ok {
+		t.Fatal("expected global cap after 3 failures")
+	}
+	now = now.Add(61 * time.Second)
+	if ok, _ := limiter.Allow("9.9.9.9"); !ok {
+		t.Fatal("expected allowed after window elapsed")
+	}
+}

@@ -4,6 +4,7 @@ package fetch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -57,8 +58,9 @@ type Client struct {
 	MaxBytes     int64
 	MaxRedirects int
 
-	// transport is only injectable by tests in this package.
+	// transport and lookupIP are only injectable by tests in this package.
 	transport http.RoundTripper
+	lookupIP  func(ctx context.Context, host string) ([]net.IPAddr, error)
 }
 
 // NewClient constructs a Client with safe defaults per Section 7 of DEVELOPMENT.md.
@@ -115,14 +117,25 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 			if err := ValidateURL(next.URL.String()); err != nil {
 				return err
 			}
+			next.Header.Del("Authorization")
+			next.Header.Del("Cookie")
+			next.Header.Del("Proxy-Authorization")
+			if len(via) > 0 && !strings.EqualFold(next.URL.Host, via[len(via)-1].URL.Host) {
+				next.Header.Del("If-None-Match")
+				next.Header.Del("If-Modified-Since")
+			}
 			return nil
 		},
 	}
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		if ctx.Err() != nil {
-			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: ctx.Err().Error()}
+		if ctx.Err() != nil || runCtx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
+			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: err.Error()}
+		}
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: err.Error()}
 		}
 		var fetchErr *Error
 		if AsError(err, &fetchErr) {
@@ -133,6 +146,9 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotModified {
+		if req.ETag == "" && req.LastModified == "" {
+			return Response{}, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "unexpected HTTP 304 without conditional request headers"}
+		}
 		return Response{
 			NotModified:  true,
 			StatusCode:   resp.StatusCode,
@@ -162,6 +178,10 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 	}
 	if !utf8.Valid(body) {
 		return Response{}, &Error{Code: "INVALID_ENCODING", Message: "upstream body is not valid UTF-8"}
+	}
+	lowerTrimmed := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(string(body), "\uFEFF")))
+	if strings.HasPrefix(lowerTrimmed, "<!doctype html") || strings.HasPrefix(lowerTrimmed, "<html") {
+		return Response{}, &Error{Code: "INVALID_CONTENT_TYPE", Message: "upstream returned an HTML page"}
 	}
 	return Response{
 		StatusCode:   resp.StatusCode,
@@ -203,7 +223,7 @@ func (c *Client) buildTransport() http.RoundTripper {
 			if port != "443" {
 				return nil, &Error{Code: "SSRF_BLOCKED", Message: "only HTTPS port 443 is allowed"}
 			}
-			ips, err := resolvePublicIPs(ctx, host)
+			ips, err := c.resolvePublicIPs(ctx, host)
 			if err != nil {
 				return nil, err
 			}
@@ -253,14 +273,18 @@ func ValidateURL(raw string) error {
 	return nil
 }
 
-func resolvePublicIPs(ctx context.Context, host string) ([]net.IP, error) {
+func (c *Client) resolvePublicIPs(ctx context.Context, host string) ([]net.IP, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		if IsBlockedIP(ip) {
 			return nil, &Error{Code: "SSRF_BLOCKED", Message: "local, private, or non-public address is blocked"}
 		}
 		return []net.IP{ip}, nil
 	}
-	addrList, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	lookup := c.lookupIP
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupIPAddr
+	}
+	addrList, err := lookup(ctx, host)
 	if err != nil {
 		return nil, &Error{Code: "UPSTREAM_UNAVAILABLE", Message: "DNS lookup failed: " + err.Error()}
 	}

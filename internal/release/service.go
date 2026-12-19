@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"modora.local/server/internal/auditctx"
 	"modora.local/server/internal/fetch"
 	"modora.local/server/internal/secret"
 )
@@ -143,10 +144,13 @@ func (s *Service) downloadURL(rawToken, slug string) string {
 	return base + "/sub/" + rawToken + "/" + slug + ".sgmodule"
 }
 
-type auditExecutor interface {
+type dbQueryer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
+
+type auditExecutor = dbQueryer
 
 func (s *Service) recordAudit(ctx context.Context, actor, action, targetType, targetID, targetLabel, outcome, detail string) error {
 	return s.recordAuditWith(ctx, s.db, actor, action, targetType, targetID, targetLabel, outcome, detail)
@@ -159,9 +163,9 @@ func (s *Service) recordAuditWith(ctx context.Context, execer auditExecutor, act
 	id := newID("aud_", 8)
 	detailJSON, _ := json.Marshal(map[string]string{"detail": detail})
 	_, err := execer.ExecContext(ctx, `
-INSERT INTO audit_events (id, actor, action, target_type, target_id, target_label, outcome, detail_json, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, actor, action, targetType, targetID, targetLabel, outcome, string(detailJSON), formatTime(s.now()))
+INSERT INTO audit_events (id, actor, action, target_type, target_id, target_label, outcome, request_id, detail_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, actor, action, targetType, targetID, targetLabel, outcome, auditctx.RequestID(ctx), string(detailJSON), formatTime(s.now()))
 	if err != nil {
 		return fmt.Errorf("record audit: %w", err)
 	}
@@ -170,8 +174,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 
 // GetPolicyAllowlist returns the configured known policy names.
 func (s *Service) GetPolicyAllowlist(ctx context.Context) ([]string, error) {
+	return s.getPolicyAllowlistWith(ctx, s.db)
+}
+
+func (s *Service) getPolicyAllowlistWith(ctx context.Context, q dbQueryer) ([]string, error) {
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = 'policy_allowlist'`).Scan(&raw)
+	err := q.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = 'policy_allowlist'`).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return []string{}, nil
 	}
@@ -216,16 +224,63 @@ ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = ex
 	return deduped, nil
 }
 
+// AuditFilter constrains audit event listing and pagination.
+type AuditFilter struct {
+	Query  string
+	Action string
+	Actor  string
+	Limit  int
+	Offset int
+}
+
 // ListAuditEvents returns recent audit events newest first.
 func (s *Service) ListAuditEvents(ctx context.Context, limit int) ([]AuditEventRecord, error) {
-	if limit <= 0 || limit > 100 {
+	events, _, err := s.ListAuditEventsFiltered(ctx, AuditFilter{Limit: limit})
+	return events, err
+}
+
+// ListAuditEventsFiltered returns matching audit events newest first and the total count before pagination.
+func (s *Service) ListAuditEventsFiltered(ctx context.Context, f AuditFilter) ([]AuditEventRecord, int, error) {
+	limit := f.Limit
+	if limit <= 0 {
 		limit = 100
 	}
+	if limit > 200 {
+		limit = 200
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	var conds []string
+	var args []any
+	if action := strings.TrimSpace(f.Action); action != "" {
+		conds = append(conds, "action = ?")
+		args = append(args, action)
+	}
+	if actor := strings.TrimSpace(f.Actor); actor != "" {
+		conds = append(conds, "actor = ?")
+		args = append(args, actor)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, "(actor LIKE ? OR action LIKE ? OR target_label LIKE ? OR target_id LIKE ? OR detail_json LIKE ?)")
+		args = append(args, like, like, like, like, like)
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM audit_events`+where, args...).Scan(&total); err != nil {
+		return nil, 0, internalError(err)
+	}
+	queryArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, actor, action, target_type, target_id, target_label, outcome, request_id, detail_json, created_at
-FROM audit_events ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
+FROM audit_events`+where+` ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
-		return nil, internalError(err)
+		return nil, 0, internalError(err)
 	}
 	defer func() { _ = rows.Close() }()
 	events := make([]AuditEventRecord, 0)
@@ -233,16 +288,16 @@ FROM audit_events ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
 		var evt AuditEventRecord
 		var detailJSON, createdAt string
 		if err := rows.Scan(&evt.ID, &evt.Actor, &evt.Action, &evt.TargetType, &evt.TargetID, &evt.TargetLabel, &evt.Outcome, &evt.RequestID, &detailJSON, &createdAt); err != nil {
-			return nil, internalError(err)
+			return nil, 0, internalError(err)
 		}
 		evt.Detail = extractAuditDetail(detailJSON)
 		evt.CreatedAt = normalizeTime(createdAt)
 		events = append(events, evt)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, internalError(err)
+		return nil, 0, internalError(err)
 	}
-	return events, nil
+	return events, total, nil
 }
 
 func extractAuditDetail(raw string) string {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 
+	"modora.local/server/internal/fetch"
+	"modora.local/server/internal/jobs"
 	"modora.local/server/internal/unattended"
 )
 
@@ -38,91 +40,97 @@ ORDER BY s.id ASC`, formatTime(r.svc.now()))
 		return nil, err
 	}
 
-	decisions := make([]unattended.Decision, 0)
-	for _, sourceID := range sourceIDs {
-		now := r.svc.now()
-		outcome, err := r.svc.checkSource(ctx, "unattended", sourceID)
-		if err != nil {
-			reason := "UPSTREAM_ERROR"
-			if relErr, ok := err.(*Error); ok {
-				reason = relErr.Code
+	decisions := make([]unattended.Decision, len(sourceIDs))
+	tasks := make([]func(context.Context) error, len(sourceIDs))
+	for i, sourceID := range sourceIDs {
+		i, sourceID := i, sourceID
+		tasks[i] = func(taskCtx context.Context) error {
+			now := r.svc.now()
+			outcome, err := r.svc.checkSource(taskCtx, "unattended", sourceID)
+			if err != nil {
+				reason := "UPSTREAM_ERROR"
+				if relErr, ok := err.(*Error); ok {
+					reason = relErr.Code
+				}
+				decisions[i] = unattended.Decision{
+					TargetType:  "source",
+					TargetID:    sourceID,
+					TargetLabel: sourceID,
+					Outcome:     unattended.OutcomeFailed,
+					ReasonCode:  reason,
+					RiskFlags:   []string{},
+					Detail:      map[string]any{"error": err.Error()},
+					CreatedAt:   now,
+				}
+				return nil
 			}
-			decisions = append(decisions, unattended.Decision{
-				TargetType:  "source",
-				TargetID:    sourceID,
-				TargetLabel: sourceID,
-				Outcome:     unattended.OutcomeFailed,
-				ReasonCode:  reason,
-				RiskFlags:   []string{},
-				Detail:      map[string]any{"error": err.Error()},
-				CreatedAt:   now,
-			})
-			continue
-		}
-		if outcome.Candidate == nil {
-			reason := "NO_CHANGE"
-			if outcome.NotModified {
-				reason = "NOT_MODIFIED"
+			if outcome.Candidate == nil {
+				reason := "NO_CHANGE"
+				if outcome.NotModified {
+					reason = "NOT_MODIFIED"
+				}
+				decisions[i] = unattended.Decision{
+					TargetType:  "source",
+					TargetID:    sourceID,
+					TargetLabel: sourceID,
+					Outcome:     unattended.OutcomeNoop,
+					ReasonCode:  reason,
+					RiskFlags:   []string{},
+					CreatedAt:   now,
+				}
+				return nil
 			}
-			decisions = append(decisions, unattended.Decision{
+			flags := outcome.Candidate.RiskFlags
+			if flags == nil {
+				flags = []string{}
+			}
+			if len(flags) > 0 {
+				decisions[i] = unattended.Decision{
+					TargetType:  "source",
+					TargetID:    sourceID,
+					TargetLabel: sourceID,
+					Outcome:     unattended.OutcomePaused,
+					ReasonCode:  "RISK_REVIEW_REQUIRED",
+					RiskFlags:   append([]string{}, flags...),
+					Detail:      map[string]any{"versionId": outcome.Candidate.VersionID, "summary": outcome.Candidate.Summary},
+					CreatedAt:   now,
+				}
+				return nil
+			}
+			versionID := outcome.Candidate.VersionID
+			// Safe candidate: promote it for all instances sharing this source.
+			var instanceID string
+			err = r.svc.db.QueryRowContext(taskCtx, `SELECT id FROM instances WHERE source_id = ? AND archived_at IS NULL ORDER BY created_at ASC LIMIT 1`, sourceID).Scan(&instanceID)
+			if err == nil {
+				_, err = r.svc.AcceptModuleCandidate(taskCtx, "unattended", instanceID)
+			}
+			if err != nil {
+				decisions[i] = unattended.Decision{
+					TargetType:  "source",
+					TargetID:    sourceID,
+					TargetLabel: sourceID,
+					Outcome:     unattended.OutcomeFailed,
+					ReasonCode:  "ACCEPT_CANDIDATE_FAILED",
+					RiskFlags:   []string{},
+					Detail:      map[string]any{"error": err.Error()},
+					CreatedAt:   now,
+				}
+				return nil
+			}
+			decisions[i] = unattended.Decision{
 				TargetType:  "source",
 				TargetID:    sourceID,
 				TargetLabel: sourceID,
-				Outcome:     unattended.OutcomeNoop,
-				ReasonCode:  reason,
+				Outcome:     unattended.OutcomePublished,
+				ReasonCode:  "SAFE_SOURCE_UPDATE",
 				RiskFlags:   []string{},
+				Detail:      map[string]any{"versionId": versionID},
 				CreatedAt:   now,
-			})
-			continue
+			}
+			return nil
 		}
-		flags := outcome.Candidate.RiskFlags
-		if flags == nil {
-			flags = []string{}
-		}
-		if len(flags) > 0 {
-			decisions = append(decisions, unattended.Decision{
-				TargetType:  "source",
-				TargetID:    sourceID,
-				TargetLabel: sourceID,
-				Outcome:     unattended.OutcomePaused,
-				ReasonCode:  "RISK_REVIEW_REQUIRED",
-				RiskFlags:   append([]string{}, flags...),
-				Detail:      map[string]any{"versionId": outcome.Candidate.VersionID, "summary": outcome.Candidate.Summary},
-				CreatedAt:   now,
-			})
-			continue
-		}
-		versionID := outcome.Candidate.VersionID
-		// Safe candidate: promote it for all instances sharing this source.
-		var instanceID string
-		err = r.svc.db.QueryRowContext(ctx, `SELECT id FROM instances WHERE source_id = ? AND archived_at IS NULL ORDER BY created_at ASC LIMIT 1`, sourceID).Scan(&instanceID)
-		if err == nil {
-			_, err = r.svc.AcceptModuleCandidate(ctx, "unattended", instanceID)
-		}
-		if err != nil {
-			decisions = append(decisions, unattended.Decision{
-				TargetType:  "source",
-				TargetID:    sourceID,
-				TargetLabel: sourceID,
-				Outcome:     unattended.OutcomeFailed,
-				ReasonCode:  "ACCEPT_CANDIDATE_FAILED",
-				RiskFlags:   []string{},
-				Detail:      map[string]any{"error": err.Error()},
-				CreatedAt:   now,
-			})
-			continue
-		}
-		decisions = append(decisions, unattended.Decision{
-			TargetType:  "source",
-			TargetID:    sourceID,
-			TargetLabel: sourceID,
-			Outcome:     unattended.OutcomePublished,
-			ReasonCode:  "SAFE_SOURCE_UPDATE",
-			RiskFlags:   []string{},
-			Detail:      map[string]any{"versionId": versionID},
-			CreatedAt:   now,
-		})
 	}
+	jobs.NewScheduler(r.svc.checkInterval, fetch.DefaultConcurrency).RunConcurrent(ctx, tasks)
 	return decisions, nil
 }
 
@@ -206,9 +214,20 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 			continue
 		}
 		assessment := unattended.AssessChange(active.Artifact, string(data.artifact))
-		riskFlags := make([]string, 0, len(assessment.Risks))
+		riskFlagSet := make(map[string]bool)
+		riskFlags := make([]string, 0)
+		addFlag := func(flag string) {
+			if flag != "" && !riskFlagSet[flag] {
+				riskFlagSet[flag] = true
+				riskFlags = append(riskFlags, flag)
+			}
+		}
 		for _, risk := range assessment.Risks {
-			riskFlags = append(riskFlags, string(risk.Code))
+			addFlag(string(risk.Code))
+		}
+		_, unconfirmed := classifyAutoPublishRisks(active, data.preview.Risks)
+		for _, flag := range unconfirmed {
+			addFlag(flag)
 		}
 		if len(riskFlags) > 0 {
 			nowStr := formatTime(now)
@@ -247,9 +266,20 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 			})
 			continue
 		}
-		confirmed := make([]string, 0, len(preview.Risks))
-		for _, risk := range preview.Risks {
-			confirmed = append(confirmed, risk.ID)
+		confirmed, previewUnconfirmed := classifyAutoPublishRisks(active, preview.Risks)
+		if len(previewUnconfirmed) > 0 {
+			nowStr := formatTime(now)
+			if _, err := r.svc.db.ExecContext(ctx, `UPDATE subscriptions SET auto_publish_policy = 'paused', updated_at = ? WHERE id = ?`, nowStr, subID); err != nil {
+				return nil, err
+			}
+			_ = r.svc.recordAudit(ctx, "unattended", "subscription.auto_pause", "subscription", subID, row.Name, "blocked",
+				"检测到风险变更，已暂停自动发布："+strings.Join(previewUnconfirmed, ", "))
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomePaused, ReasonCode: "RISK_DETECTED", RiskFlags: previewUnconfirmed,
+				Detail: map[string]any{"summary": "检测到风险变更，已暂停自动发布"}, CreatedAt: now,
+			})
+			continue
 		}
 		resp, err := r.svc.PublishRelease(ctx, "unattended", subID, PublishRequest{
 			PreviewID:              preview.ID,
@@ -296,4 +326,29 @@ func (s *Service) SourceRefreshRunner() unattended.Runner {
 // AutoPublishRunner returns the unattended runner that safely publishes changes.
 func (s *Service) AutoPublishRunner() unattended.Runner {
 	return &autoPublishRunner{svc: s}
+}
+
+func classifyAutoPublishRisks(active ReleaseRecord, risks []RiskItem) (confirmedIDs []string, unconfirmedCodes []string) {
+	existingNonEmpty := make(map[string]bool)
+	for _, item := range active.InputSnapshot {
+		for argName, val := range item.EffectiveArgs {
+			if val != "" {
+				existingNonEmpty["risk-sens-"+item.InstanceID+"-"+argName] = true
+			}
+		}
+	}
+	confirmedIDs = make([]string, 0)
+	unconfirmedCodes = make([]string, 0)
+	seenCodes := make(map[string]bool)
+	for _, risk := range risks {
+		if risk.Code == "SENSITIVE_ARG_IN_ARTIFACT" && existingNonEmpty[risk.ID] {
+			confirmedIDs = append(confirmedIDs, risk.ID)
+			continue
+		}
+		if !seenCodes[risk.Code] {
+			seenCodes[risk.Code] = true
+			unconfirmedCodes = append(unconfirmedCodes, risk.Code)
+		}
+	}
+	return confirmedIDs, unconfirmedCodes
 }

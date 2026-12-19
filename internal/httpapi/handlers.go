@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,17 +17,26 @@ import (
 
 func registerSessionRoutes(api *gin.RouterGroup, opts Options) {
 	api.GET("/sessions/current", func(c *gin.Context) {
-		authenticated := false
+		rawSession := sessionTokenFromRequest(c)
 		if opts.Auth != nil {
-			ok, err := opts.Auth.ValidateSession(c.Request.Context(), sessionTokenFromRequest(c))
+			ok, err := opts.Auth.ValidateSession(c.Request.Context(), rawSession)
 			if err == nil && ok {
-				authenticated = true
+				csrfToken := auth.CSRFTokenForSession(rawSession)
+				if existing, err := c.Cookie(csrfCookieName); err != nil || existing != csrfToken {
+					setCSRFCookie(c, csrfToken, time.Now().UTC().Add(30*24*time.Hour), opts)
+				}
+				c.JSON(http.StatusOK, gin.H{"authenticated": true, "csrfToken": csrfToken})
+				return
 			}
 		}
-		c.JSON(http.StatusOK, gin.H{"authenticated": authenticated})
+		c.JSON(http.StatusOK, gin.H{"authenticated": false})
 	})
 
 	api.POST("/sessions", func(c *gin.Context) {
+		if !checkCrossOrigin(c) {
+			writeError(c, http.StatusForbidden, "CSRF_ORIGIN_REJECTED", "cross-origin write request rejected")
+			return
+		}
 		var body struct {
 			Password string `json:"password"`
 		}
@@ -37,7 +47,19 @@ func registerSessionRoutes(api *gin.RouterGroup, opts Options) {
 			writeError(c, http.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "authentication service is not configured")
 			return
 		}
+		clientIP := c.ClientIP()
+		if allowed, retryAfter := opts.LoginLimiter.Allow(clientIP); !allowed {
+			secs := int(math.Ceil(retryAfter.Seconds()))
+			if secs < 1 {
+				secs = 1
+			}
+			c.Header("Retry-After", strconv.Itoa(secs))
+			_ = opts.Auth.RecordAudit(c.Request.Context(), "anonymous", "session.rate_limited", "session", "login", "管理员会话", "blocked", "登录失败次数过多，已暂时限流")
+			writeError(c, http.StatusTooManyRequests, "RATE_LIMITED", "登录尝试过于频繁，请稍后再试")
+			return
+		}
 		if strings.TrimSpace(body.Password) == "" {
+			opts.LoginLimiter.RecordFailure(clientIP)
 			writeError(c, http.StatusUnauthorized, "INVALID_CREDENTIALS", "请输入管理员密码")
 			return
 		}
@@ -47,21 +69,38 @@ func registerSessionRoutes(api *gin.RouterGroup, opts Options) {
 			case errors.Is(err, auth.ErrAdminNotInitialized):
 				writeError(c, http.StatusServiceUnavailable, "ADMIN_NOT_INITIALIZED", "administrator has not been initialized; run modora admin init")
 			case errors.Is(err, auth.ErrInvalidCredentials):
+				opts.LoginLimiter.RecordFailure(clientIP)
 				writeError(c, http.StatusUnauthorized, "INVALID_CREDENTIALS", "管理员密码不正确")
 			default:
 				writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create session")
 			}
 			return
 		}
+		opts.LoginLimiter.Reset(clientIP)
+		csrfToken := auth.CSRFTokenForSession(rawToken)
 		setSessionCookie(c, rawToken, expires, opts)
-		c.JSON(http.StatusOK, gin.H{"authenticated": true})
+		setCSRFCookie(c, csrfToken, expires, opts)
+		c.JSON(http.StatusOK, gin.H{"authenticated": true, "csrfToken": csrfToken})
 	})
 
 	api.DELETE("/sessions/current", func(c *gin.Context) {
-		if opts.Auth != nil {
-			_ = opts.Auth.RevokeSession(c.Request.Context(), sessionTokenFromRequest(c))
+		if !checkCrossOrigin(c) {
+			writeError(c, http.StatusForbidden, "CSRF_ORIGIN_REJECTED", "cross-origin write request rejected")
+			return
+		}
+		rawSession := sessionTokenFromRequest(c)
+		if opts.Auth != nil && rawSession != "" {
+			ok, err := opts.Auth.ValidateSession(c.Request.Context(), rawSession)
+			if err == nil && ok {
+				if !auth.ValidateCSRFToken(rawSession, strings.TrimSpace(c.GetHeader(csrfHeaderName))) {
+					writeError(c, http.StatusForbidden, "CSRF_TOKEN_INVALID", "invalid or missing CSRF token")
+					return
+				}
+			}
+			_ = opts.Auth.RevokeSession(c.Request.Context(), rawSession)
 		}
 		clearSessionCookie(c, opts)
+		clearCSRFCookie(c, opts)
 		c.Status(http.StatusNoContent)
 	})
 }
@@ -102,14 +141,65 @@ func clearSessionCookie(c *gin.Context, opts Options) {
 	})
 }
 
+func setCSRFCookie(c *gin.Context, token string, expires time.Time, opts Options) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     csrfCookieName,
+		Value:    token,
+		Path:     "/",
+		Expires:  expires,
+		MaxAge:   int(time.Until(expires).Seconds()),
+		HttpOnly: false,
+		Secure:   secureRequest(c, opts),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func clearCSRFCookie(c *gin.Context, opts Options) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     csrfCookieName,
+		Value:    "",
+		Path:     "/",
+		Expires:  time.Unix(0, 0),
+		MaxAge:   -1,
+		HttpOnly: false,
+		Secure:   secureRequest(c, opts),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 func registerReleaseRoutes(api *gin.RouterGroup, svc *release.Service, authSvc *auth.Service) {
 	modules := api.Group("/modules")
 	modules.GET("", func(c *gin.Context) {
-		items, err := svc.ListModules(c.Request.Context())
+		limit, offset, ok := readPaginationQuery(c, 0, 200)
+		if !ok {
+			return
+		}
+		kind := strings.ToLower(strings.TrimSpace(c.Query("kind")))
+		if kind != "" && kind != "url" && kind != "text" && kind != "file" {
+			writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "kind must be url, text, or file")
+			return
+		}
+		enabled, ok := readOptionalBoolQuery(c, "enabled")
+		if !ok {
+			return
+		}
+		hasUpdate, ok := readOptionalBoolQuery(c, "has_update")
+		if !ok {
+			return
+		}
+		items, total, err := svc.ListModulesFiltered(c.Request.Context(), release.ModuleFilter{
+			Query:     c.Query("q"),
+			Kind:      kind,
+			Enabled:   enabled,
+			HasUpdate: hasUpdate,
+			Limit:     limit,
+			Offset:    offset,
+		})
 		if err != nil {
 			writeServiceError(c, err)
 			return
 		}
+		c.Header("X-Total-Count", strconv.Itoa(total))
 		c.JSON(http.StatusOK, items)
 	})
 	modules.POST("", func(c *gin.Context) {
@@ -252,11 +342,20 @@ func registerReleaseRoutes(api *gin.RouterGroup, svc *release.Service, authSvc *
 
 	subs := api.Group("/subscriptions")
 	subs.GET("", func(c *gin.Context) {
-		items, err := svc.ListSubscriptions(c.Request.Context())
+		limit, offset, ok := readPaginationQuery(c, 0, 200)
+		if !ok {
+			return
+		}
+		items, total, err := svc.ListSubscriptionsFiltered(c.Request.Context(), release.SubscriptionFilter{
+			Query:  c.Query("q"),
+			Limit:  limit,
+			Offset: offset,
+		})
 		if err != nil {
 			writeServiceError(c, err)
 			return
 		}
+		c.Header("X-Total-Count", strconv.Itoa(total))
 		c.JSON(http.StatusOK, items)
 	})
 	subs.POST("", func(c *gin.Context) {
@@ -362,11 +461,16 @@ func registerReleaseRoutes(api *gin.RouterGroup, svc *release.Service, authSvc *
 		c.JSON(http.StatusCreated, resp)
 	})
 	subs.GET("/:id/releases", func(c *gin.Context) {
-		items, err := svc.ListReleases(c.Request.Context(), c.Param("id"))
+		limit, offset, ok := readPaginationQuery(c, 0, 200)
+		if !ok {
+			return
+		}
+		items, total, err := svc.ListReleasesPaged(c.Request.Context(), c.Param("id"), limit, offset)
 		if err != nil {
 			writeServiceError(c, err)
 			return
 		}
+		c.Header("X-Total-Count", strconv.Itoa(total))
 		c.JSON(http.StatusOK, items)
 	})
 	subs.POST("/:id/releases/:releaseId/pin", func(c *gin.Context) {
@@ -477,13 +581,59 @@ func registerReleaseRoutes(api *gin.RouterGroup, svc *release.Service, authSvc *
 	})
 
 	api.GET("/audit-events", func(c *gin.Context) {
-		events, err := svc.ListAuditEvents(c.Request.Context(), 100)
+		limit, offset, ok := readPaginationQuery(c, 100, 200)
+		if !ok {
+			return
+		}
+		events, total, err := svc.ListAuditEventsFiltered(c.Request.Context(), release.AuditFilter{
+			Query:  c.Query("q"),
+			Action: c.Query("action"),
+			Actor:  c.Query("actor"),
+			Limit:  limit,
+			Offset: offset,
+		})
 		if err != nil {
 			writeServiceError(c, err)
 			return
 		}
+		c.Header("X-Total-Count", strconv.Itoa(total))
 		c.JSON(http.StatusOK, events)
 	})
+}
+
+func readPaginationQuery(c *gin.Context, defaultLimit, maxLimit int) (int, int, bool) {
+	limit := defaultLimit
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > maxLimit {
+			writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "limit must be an integer between 1 and "+strconv.Itoa(maxLimit))
+			return 0, 0, false
+		}
+		limit = parsed
+	}
+	offset := 0
+	if raw := strings.TrimSpace(c.Query("offset")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "offset must be a non-negative integer")
+			return 0, 0, false
+		}
+		offset = parsed
+	}
+	return limit, offset, true
+}
+
+func readOptionalBoolQuery(c *gin.Context, name string) (*bool, bool) {
+	raw := strings.TrimSpace(c.Query(name))
+	if raw == "" {
+		return nil, true
+	}
+	val, err := strconv.ParseBool(raw)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "INVALID_REQUEST", name+" must be a boolean")
+		return nil, false
+	}
+	return &val, true
 }
 
 func handleSubscriptionDownload(c *gin.Context, svc *release.Service) {

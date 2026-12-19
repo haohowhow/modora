@@ -4,9 +4,11 @@ info:
   version: 0.1.0-dev
   description: |
     Self-hosted Surge module aggregation service backend prototype.
-    Management endpoints use a session cookie (HttpOnly, SameSite=Lax) or a
-    scoped Bearer API token. Subscription download endpoints use the
-    per-subscription token embedded in the URL.
+    Management endpoints use a session cookie (HttpOnly, SameSite=Lax) paired
+    with an X-CSRF-Token header (matching the modora_csrf cookie) on unsafe
+    methods, or a scoped Bearer API token (which skips cookie CSRF checks).
+    Subscription download endpoints use the per-subscription token embedded in
+    the URL (redacted from access and panic logs).
 servers:
   - url: http://127.0.0.1:8765
     description: Local development server
@@ -57,18 +59,28 @@ paths:
                 password: { type: string }
       responses:
         '200':
-          description: Authenticated; sets HttpOnly session cookie
+          description: Authenticated; sets HttpOnly session cookie and modora_csrf cookie
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   authenticated: { type: boolean }
+                  csrfToken: { type: string }
         '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429':
+          description: Rate limited (RATE_LIMITED); includes Retry-After header
+          headers:
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '503': { $ref: '#/components/responses/Error' }
   /api/v1/sessions/current:
     get:
-      summary: Check current session status
+      summary: Check current session status (includes csrfToken when authenticated)
       responses:
         '200':
           description: Authentication state
@@ -78,21 +90,57 @@ paths:
                 type: object
                 properties:
                   authenticated: { type: boolean }
+                  csrfToken: { type: string }
     delete:
-      summary: Revoke current session and clear cookie
+      summary: Revoke current session and clear cookies (requires X-CSRF-Token when session cookie is valid)
+      parameters:
+        - name: X-CSRF-Token
+          in: header
+          required: false
+          schema: { type: string }
       responses:
         '204': { description: Logged out }
+        '403': { $ref: '#/components/responses/Error' }
   /api/v1/modules:
     get:
-      summary: List active module instances
+      summary: List active module instances with optional search, filters, and pagination
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema: { type: string }
+        - name: kind
+          in: query
+          required: false
+          schema: { type: string, enum: [url, text, file] }
+        - name: enabled
+          in: query
+          required: false
+          schema: { type: boolean }
+        - name: has_update
+          in: query
+          required: false
+          schema: { type: boolean }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200 }
+        - name: offset
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0 }
       responses:
         '200':
           description: Module instances
+          headers:
+            X-Total-Count:
+              schema: { type: integer }
           content:
             application/json:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/ModuleInstance' }
+        '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
     post:
       summary: Import text/file, batch-import URLs, or clone an instance
@@ -140,6 +188,7 @@ paths:
                 properties:
                   checked: { type: integer }
                   withUpdates: { type: integer }
+                  failed: { type: integer }
         default: { $ref: '#/components/responses/Error' }
   /api/v1/modules/{id}:
     parameters:
@@ -218,7 +267,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ModuleId'
     get:
-      summary: List argument definitions and effective values
+      summary: List argument definitions and effective values (sensitive values masked as ••••••••)
       responses:
         '200':
           description: Argument views
@@ -267,15 +316,32 @@ paths:
         default: { $ref: '#/components/responses/Error' }
   /api/v1/subscriptions:
     get:
-      summary: List subscriptions
+      summary: List subscriptions with optional search and pagination
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200 }
+        - name: offset
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0 }
       responses:
         '200':
           description: Subscriptions
+          headers:
+            X-Total-Count:
+              schema: { type: integer }
           content:
             application/json:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/Subscription' }
+        '400': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
     post:
       summary: Create subscription and return one-time download URL
@@ -398,15 +464,28 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SubscriptionId'
     get:
-      summary: List releases newest first
+      summary: List releases newest first with optional pagination
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200 }
+        - name: offset
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0 }
       responses:
         '200':
           description: Releases
+          headers:
+            X-Total-Count:
+              schema: { type: integer }
           content:
             application/json:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/ReleaseRecord' }
+        '400': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
     post:
       summary: Atomically publish a preview (supports Idempotency-Key)
@@ -574,15 +653,40 @@ paths:
         default: { $ref: '#/components/responses/Error' }
   /api/v1/audit-events:
     get:
-      summary: List recent audit events
+      summary: List recent audit events with optional search, filter, and pagination
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema: { type: string }
+        - name: action
+          in: query
+          required: false
+          schema: { type: string }
+        - name: actor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0 }
       responses:
         '200':
           description: Audit events
+          headers:
+            X-Total-Count:
+              schema: { type: integer }
           content:
             application/json:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/AuditEventRecord' }
+        '400': { $ref: '#/components/responses/Error' }
   /api/v1/unattended:
     get:
       summary: Get unattended-mode status and latest run

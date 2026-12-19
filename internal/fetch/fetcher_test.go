@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -85,4 +86,136 @@ func TestFetchConditional304AndErrors(t *testing.T) {
 	}
 	var _ Fetcher = c
 	_ = errors.New
+}
+
+func TestFetchSecurityAndEdgeCases(t *testing.T) {
+	var fe *Error
+
+	// Timeout returns UPSTREAM_TIMEOUT.
+	timeoutClient := NewClient()
+	timeoutClient.Timeout = 20 * time.Millisecond
+	timeoutClient.transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+	if _, err := timeoutClient.Fetch(context.Background(), Request{URL: "https://slow.example.com/a"}); !AsError(err, &fe) || fe.Code != "UPSTREAM_TIMEOUT" {
+		t.Fatalf("timeout err = %v, want UPSTREAM_TIMEOUT", err)
+	}
+
+	// Redirect to private IP is blocked.
+	redirPriv := NewClient()
+	redirPriv.transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": []string{"https://127.0.0.1/secret"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    req,
+		}, nil
+	})
+	if _, err := redirPriv.Fetch(context.Background(), Request{URL: "https://pub.example.com/a"}); !AsError(err, &fe) || fe.Code != "SSRF_BLOCKED" {
+		t.Fatalf("redirect to private IP err = %v, want SSRF_BLOCKED", err)
+	}
+
+	// Too many redirects.
+	tooMany := NewClient()
+	tooMany.MaxRedirects = 2
+	tooMany.transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": []string{"https://pub.example.com/loop"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    req,
+		}, nil
+	})
+	if _, err := tooMany.Fetch(context.Background(), Request{URL: "https://pub.example.com/start"}); !AsError(err, &fe) || fe.Code != "TOO_MANY_REDIRECTS" {
+		t.Fatalf("too many redirects err = %v, want TOO_MANY_REDIRECTS", err)
+	}
+
+	// Cross-host redirect strips conditional and credential headers.
+	var secondReq *http.Request
+	redirHost := NewClient()
+	redirHost.transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "one.example.com" {
+			req.Header.Set("Authorization", "Bearer secret")
+			req.Header.Set("Cookie", "sid=123")
+			req.Header.Set("Proxy-Authorization", "Basic abc")
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": []string{"https://two.example.com/final"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    req,
+			}, nil
+		}
+		secondReq = req
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/plain"}},
+			Body:       io.NopCloser(strings.NewReader("#!name=Final\n")),
+			Request:    req,
+		}, nil
+	})
+	if _, err := redirHost.Fetch(context.Background(), Request{
+		URL: "https://one.example.com/start", ETag: `"v1"`, LastModified: "Mon, 01 Jan 2026 00:00:00 GMT",
+	}); err != nil {
+		t.Fatalf("cross-host redirect fetch failed: %v", err)
+	}
+	if secondReq == nil {
+		t.Fatal("expected redirected request")
+	}
+	for _, h := range []string{"Authorization", "Cookie", "Proxy-Authorization", "If-None-Match", "If-Modified-Since"} {
+		if v := secondReq.Header.Get(h); v != "" {
+			t.Errorf("redirect leaked header %s=%q", h, v)
+		}
+	}
+
+	// DNS resolving to private IP and mixed public+private are blocked.
+	dnsClient := NewClient()
+	dnsClient.lookupIP = func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("10.0.0.5")}}, nil
+	}
+	if _, err := dnsClient.resolvePublicIPs(context.Background(), "priv.example.com"); !AsError(err, &fe) || fe.Code != "SSRF_BLOCKED" {
+		t.Fatalf("private DNS err = %v, want SSRF_BLOCKED", err)
+	}
+	dnsClient.lookupIP = func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}, {IP: net.ParseIP("192.168.1.1")}}, nil
+	}
+	if _, err := dnsClient.resolvePublicIPs(context.Background(), "mixed.example.com"); !AsError(err, &fe) || fe.Code != "SSRF_BLOCKED" {
+		t.Fatalf("mixed DNS err = %v, want SSRF_BLOCKED", err)
+	}
+	dnsClient.lookupIP = func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
+	}
+	if ips, err := dnsClient.resolvePublicIPs(context.Background(), "pub.example.com"); err != nil || len(ips) != 1 {
+		t.Fatalf("public DNS = %v err=%v", ips, err)
+	}
+
+	// Content validation: HTML sniff with text/plain, invalid UTF-8, empty body, unexpected 304.
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		wantCode string
+	}{
+		{"html sniff", 200, "<!DOCTYPE html><html><body>err</body></html>", "INVALID_CONTENT_TYPE"},
+		{"html tag sniff", 200, "\uFEFF  <html><body>err</body></html>", "INVALID_CONTENT_TYPE"},
+		{"invalid utf8", 200, string([]byte{0xff, 0xfe, 0xfd}), "INVALID_ENCODING"},
+		{"empty body", 200, "", "EMPTY_RESPONSE"},
+		{"unexpected 304", 304, "", "UPSTREAM_HTTP_ERROR"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewClient()
+			c.transport = roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tc.status,
+					Header:     http.Header{"Content-Type": []string{"text/plain"}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+				}, nil
+			})
+			_, err := c.Fetch(context.Background(), Request{URL: "https://check.example.com/a"})
+			if !AsError(err, &fe) || fe.Code != tc.wantCode {
+				t.Fatalf("%s err = %v, want %s", tc.name, err, tc.wantCode)
+			}
+		})
+	}
 }

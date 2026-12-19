@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"modora.local/server/internal/auditctx"
 )
 
 var (
@@ -391,10 +393,14 @@ func (r *Repository) RecordAudit(ctx context.Context, actor, action, targetType,
 	if err != nil {
 		return fmt.Errorf("encode audit detail: %w", err)
 	}
+	targetLabel := targetID
+	if targetType == "unattended" {
+		targetLabel = "无人值守模式"
+	}
 	_, err = r.db.ExecContext(ctx, `
-INSERT INTO audit_events (id, actor, action, target_type, target_id, outcome, detail_json, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, actor, action, targetType, targetID, outcome, string(detailJSON), formatTime(now))
+INSERT INTO audit_events (id, actor, action, target_type, target_id, target_label, outcome, request_id, detail_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, actor, action, targetType, targetID, targetLabel, outcome, auditctx.RequestID(ctx), string(detailJSON), formatTime(now))
 	if err != nil {
 		return fmt.Errorf("insert audit event: %w", err)
 	}

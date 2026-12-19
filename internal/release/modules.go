@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"modora.local/server/internal/fetch"
+	"modora.local/server/internal/jobs"
 	"modora.local/server/internal/surge"
 	"modora.local/server/internal/unattended"
 )
@@ -112,7 +113,11 @@ func scanModuleRow(scanner interface{ Scan(dest ...any) error }) (moduleRow, err
 }
 
 func (s *Service) loadModuleRow(ctx context.Context, id string, requireActive bool) (moduleRow, error) {
-	row, err := scanModuleRow(s.db.QueryRowContext(ctx, moduleSelectQuery+` WHERE i.id = ?`, id))
+	return s.loadModuleRowWith(ctx, s.db, id, requireActive)
+}
+
+func (s *Service) loadModuleRowWith(ctx context.Context, q dbQueryer, id string, requireActive bool) (moduleRow, error) {
+	row, err := scanModuleRow(q.QueryRowContext(ctx, moduleSelectQuery+` WHERE i.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return moduleRow{}, notFound("MODULE_NOT_FOUND", "未找到模块实例 "+id)
 	}
@@ -150,7 +155,11 @@ func parseMetadata(raw string) moduleMetadata {
 }
 
 func (s *Service) loadCustomValues(ctx context.Context, instanceID string) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, encrypted_value FROM argument_values WHERE instance_id = ? ORDER BY name ASC`, instanceID)
+	return s.loadCustomValuesWith(ctx, s.db, instanceID)
+}
+
+func (s *Service) loadCustomValuesWith(ctx context.Context, q dbQueryer, instanceID string) (map[string]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name, encrypted_value FROM argument_values WHERE instance_id = ? ORDER BY name ASC`, instanceID)
 	if err != nil {
 		return nil, internalError(err)
 	}
@@ -184,11 +193,15 @@ func (s *Service) loadCustomValues(ctx context.Context, instanceID string) (map[
 }
 
 func (s *Service) hydrateModule(ctx context.Context, row moduleRow) (ModuleInstance, error) {
+	return s.hydrateModuleWith(ctx, s.db, row)
+}
+
+func (s *Service) hydrateModuleWith(ctx context.Context, q dbQueryer, row moduleRow) (ModuleInstance, error) {
 	acceptedRaw, err := s.decryptString(row.AcceptedRawEnc)
 	if err != nil {
 		return ModuleInstance{}, internalError(err)
 	}
-	customValues, err := s.loadCustomValues(ctx, row.ID)
+	customValues, err := s.loadCustomValuesWith(ctx, q, row.ID)
 	if err != nil {
 		return ModuleInstance{}, err
 	}
@@ -270,35 +283,90 @@ func (s *Service) GetModule(ctx context.Context, id string) (ModuleInstance, err
 	return s.hydrateModule(ctx, row)
 }
 
+// ModuleFilter constrains module instance listing and pagination.
+type ModuleFilter struct {
+	Query     string
+	Kind      string
+	Enabled   *bool
+	HasUpdate *bool
+	Limit     int
+	Offset    int
+}
+
 // ListModules returns all active module instances newest first.
 func (s *Service) ListModules(ctx context.Context) ([]ModuleInstance, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM instances WHERE archived_at IS NULL ORDER BY created_at DESC, rowid DESC`)
+	items, _, err := s.ListModulesFiltered(ctx, ModuleFilter{})
+	return items, err
+}
+
+// ListModulesFiltered returns matching active module instances newest first and the total count before pagination.
+func (s *Service) ListModulesFiltered(ctx context.Context, f ModuleFilter) ([]ModuleInstance, int, error) {
+	var conds = []string{"i.archived_at IS NULL"}
+	var args []any
+	if kind := strings.ToLower(strings.TrimSpace(f.Kind)); kind != "" {
+		conds = append(conds, "s.kind = ?")
+		args = append(args, kind)
+	}
+	if f.Enabled != nil {
+		conds = append(conds, "i.enabled = ?")
+		args = append(args, boolToInt(*f.Enabled))
+	}
+	if f.HasUpdate != nil {
+		if *f.HasUpdate {
+			conds = append(conds, "s.candidate_version_id IS NOT NULL AND s.candidate_version_id <> ''")
+		} else {
+			conds = append(conds, "(s.candidate_version_id IS NULL OR s.candidate_version_id = '')")
+		}
+	}
+	query := `SELECT i.id FROM instances i JOIN sources s ON s.id = i.source_id WHERE ` +
+		strings.Join(conds, " AND ") + ` ORDER BY i.created_at DESC, i.rowid DESC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, internalError(err)
+		return nil, 0, internalError(err)
 	}
 	ids := make([]string, 0)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
-			return nil, internalError(err)
+			return nil, 0, internalError(err)
 		}
 		ids = append(ids, id)
 	}
 	err = rows.Err()
 	_ = rows.Close()
 	if err != nil {
-		return nil, internalError(err)
+		return nil, 0, internalError(err)
 	}
-	modules := make([]ModuleInstance, 0, len(ids))
+	q := strings.ToLower(strings.TrimSpace(f.Query))
+	matched := make([]ModuleInstance, 0, len(ids))
 	for _, id := range ids {
 		mod, err := s.GetModule(ctx, id)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		modules = append(modules, mod)
+		if q != "" {
+			if !strings.Contains(strings.ToLower(mod.Alias), q) &&
+				!strings.Contains(strings.ToLower(mod.UpstreamName), q) &&
+				!strings.Contains(strings.ToLower(mod.SourceLabel), q) {
+				continue
+			}
+		}
+		matched = append(matched, mod)
 	}
-	return modules, nil
+	total := len(matched)
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= total {
+		return []ModuleInstance{}, total, nil
+	}
+	end := total
+	if f.Limit > 0 && offset+f.Limit < end {
+		end = offset + f.Limit
+	}
+	return matched[offset:end], total, nil
 }
 
 func encodeModuleMetadata(parsed surge.ParsedModule) string {
@@ -338,7 +406,7 @@ func parseModuleContent(raw string) (string, surge.ParsedModule, error) {
 	return normalized, surge.Parse(normalized), nil
 }
 
-func (s *Service) insertModule(ctx context.Context, actor, kind, sourceLabel, maskedURL, rawURL, rawContent, alias, action, detail string) (ModuleInstance, error) {
+func (s *Service) insertModule(ctx context.Context, actor, kind, sourceLabel, maskedURL, rawURL, rawContent, alias, etag, lastModified, action, detail string) (ModuleInstance, error) {
 	normalized, parsed, err := parseModuleContent(rawContent)
 	if err != nil {
 		return ModuleInstance{}, err
@@ -387,8 +455,8 @@ func (s *Service) insertModule(ctx context.Context, actor, kind, sourceLabel, ma
 
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO sources (id, kind, encrypted_url, key_version, etag, last_modified, checked_at, accepted_version_id, created_at, updated_at, label)
-VALUES (?, ?, ?, 1, '', '', ?, NULL, ?, ?, ?)`,
-		sourceID, kind, encryptedURL, now, now, now, sourceLabel); err != nil {
+VALUES (?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?)`,
+		sourceID, kind, encryptedURL, etag, lastModified, now, now, now, sourceLabel); err != nil {
 		return ModuleInstance{}, internalError(err)
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -429,7 +497,7 @@ func (s *Service) ImportText(ctx context.Context, actor string, req ImportTextRe
 	if kind == "file" {
 		action = "module.import_file"
 	}
-	return s.insertModule(ctx, actor, kind, strings.TrimSpace(req.SourceLabel), "", "", req.RawContent, strings.TrimSpace(req.Alias), action, "")
+	return s.insertModule(ctx, actor, kind, strings.TrimSpace(req.SourceLabel), "", "", req.RawContent, strings.TrimSpace(req.Alias), "", "", action, "")
 }
 
 func mapFetchError(err error) *Error {
@@ -475,39 +543,53 @@ func (s *Service) ImportURL(ctx context.Context, actor, rawURL, alias string) (M
 		return ModuleInstance{}, &Error{Status: http.StatusUnprocessableEntity, Code: "EMPTY_RESPONSE", Message: "upstream returned no module content"}
 	}
 	detail := fmt.Sprintf("从 %s 导入远程模块", u.Hostname())
-	return s.insertModule(ctx, actor, "url", masked, masked, rawURL, string(resp.Body), alias, "module.import_url", detail)
+	return s.insertModule(ctx, actor, "url", masked, masked, rawURL, string(resp.Body), alias, resp.ETag, resp.LastModified, "module.import_url", detail)
 }
 
-// BatchImportURLs imports each URL independently and returns per-line results.
+// BatchImportURLs imports each URL independently with bounded concurrency and returns per-line results in input order.
 func (s *Service) BatchImportURLs(ctx context.Context, actor string, urls []string) []BatchImportLineResult {
-	results := make([]BatchImportLineResult, 0, len(urls))
+	type item struct {
+		idx   int
+		input string
+	}
+	items := make([]item, 0, len(urls))
 	for idx, raw := range urls {
 		input := strings.TrimSpace(raw)
 		if input == "" {
 			continue
 		}
-		result := BatchImportLineResult{
-			ID:    fmt.Sprintf("imp_%d_%s", idx, randomHex(3)),
-			Input: input,
-		}
-		inst, err := s.ImportURL(ctx, actor, input, "")
-		if err != nil {
-			result.Status = "error"
-			if relErr, ok := err.(*Error); ok {
-				result.ErrorCode = relErr.Code
-				result.ErrorMessage = relErr.Message
-			} else {
-				result.ErrorCode = "INTERNAL_ERROR"
-				result.ErrorMessage = err.Error()
-			}
-			results = append(results, result)
-			continue
-		}
-		result.Status = "success"
-		result.InstanceID = inst.ID
-		result.Alias = inst.Alias
-		results = append(results, result)
+		items = append(items, item{idx: idx, input: input})
 	}
+	results := make([]BatchImportLineResult, len(items))
+	tasks := make([]func(context.Context) error, len(items))
+	for i, it := range items {
+		i, it := i, it
+		tasks[i] = func(taskCtx context.Context) error {
+			result := BatchImportLineResult{
+				ID:    fmt.Sprintf("imp_%d_%s", it.idx, randomHex(3)),
+				Input: it.input,
+			}
+			inst, err := s.ImportURL(taskCtx, actor, it.input, "")
+			if err != nil {
+				result.Status = "error"
+				if relErr, ok := err.(*Error); ok {
+					result.ErrorCode = relErr.Code
+					result.ErrorMessage = relErr.Message
+				} else {
+					result.ErrorCode = "INTERNAL_ERROR"
+					result.ErrorMessage = err.Error()
+				}
+				results[i] = result
+				return nil
+			}
+			result.Status = "success"
+			result.InstanceID = inst.ID
+			result.Alias = inst.Alias
+			results[i] = result
+			return nil
+		}
+	}
+	jobs.NewScheduler(s.checkInterval, fetch.DefaultConcurrency).RunConcurrent(ctx, tasks)
 	return results
 }
 
@@ -738,6 +820,9 @@ func (s *Service) GetModuleArguments(ctx context.Context, id string) ([]Argument
 		}
 		if customVal, ok := custom[def.Name]; ok {
 			val := customVal
+			if view.IsSensitive && val != "" {
+				val = "••••••••"
+			}
 			view.CustomValue = &val
 			view.HasCustomValue = true
 			effective := val
@@ -745,6 +830,9 @@ func (s *Service) GetModuleArguments(ctx context.Context, id string) ([]Argument
 			view.Source = "instance"
 		} else if def.HasDefault && def.DefaultValue != nil {
 			effective := *def.DefaultValue
+			if view.IsSensitive && effective != "" {
+				effective = "••••••••"
+			}
 			view.EffectiveValue = &effective
 			view.Source = "default"
 		} else {
@@ -1053,9 +1141,10 @@ func (s *Service) CheckModuleUpdate(ctx context.Context, actor, id string) (Modu
 type CheckAllResult struct {
 	Checked     int `json:"checked"`
 	WithUpdates int `json:"withUpdates"`
+	Failed      int `json:"failed"`
 }
 
-// CheckAllUpdates checks every source used by active modules, deduplicated by source.
+// CheckAllUpdates checks every source used by active modules, deduplicated by source, with bounded concurrency.
 func (s *Service) CheckAllUpdates(ctx context.Context, actor string) (CheckAllResult, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT i.id, i.source_id, COALESCE(s.candidate_version_id, '')
@@ -1083,13 +1172,27 @@ ORDER BY i.created_at ASC, i.rowid ASC`)
 		return CheckAllResult{}, internalError(err)
 	}
 	checkedSources := map[string]bool{}
+	sourceIDs := make([]string, 0, len(items))
 	for _, it := range items {
 		if checkedSources[it.sourceID] {
 			continue
 		}
 		checkedSources[it.sourceID] = true
-		if _, err := s.checkSource(ctx, actor, it.sourceID); err != nil {
-			return CheckAllResult{}, err
+		sourceIDs = append(sourceIDs, it.sourceID)
+	}
+	tasks := make([]func(context.Context) error, len(sourceIDs))
+	for i, srcID := range sourceIDs {
+		srcID := srcID
+		tasks[i] = func(taskCtx context.Context) error {
+			_, checkErr := s.checkSource(taskCtx, actor, srcID)
+			return checkErr
+		}
+	}
+	taskErrs := jobs.NewScheduler(s.checkInterval, fetch.DefaultConcurrency).RunConcurrent(ctx, tasks)
+	failed := 0
+	for _, taskErr := range taskErrs {
+		if taskErr != nil {
+			failed++
 		}
 	}
 	withUpdates := 0
@@ -1103,9 +1206,9 @@ WHERE i.archived_at IS NULL AND s.candidate_version_id IS NOT NULL`)
 		_ = rows2.Scan(&withUpdates)
 	}
 	_ = rows2.Close()
-	result := CheckAllResult{Checked: len(items), WithUpdates: withUpdates}
+	result := CheckAllResult{Checked: len(items), WithUpdates: withUpdates, Failed: failed}
 	_ = s.recordAudit(ctx, actor, "source.check_all", "system", "all", "全部上游来源", "success",
-		fmt.Sprintf("已检查 %d 个模块，其中 %d 个有新版本", result.Checked, result.WithUpdates))
+		fmt.Sprintf("已检查 %d 个模块，其中 %d 个有新版本，%d 个失败", result.Checked, result.WithUpdates, result.Failed))
 	return result, nil
 }
 

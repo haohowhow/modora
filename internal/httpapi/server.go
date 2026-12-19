@@ -10,16 +10,20 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"modora.local/server/internal/auditctx"
 	"modora.local/server/internal/auth"
 	"modora.local/server/internal/config"
 	"modora.local/server/internal/release"
+	"modora.local/server/internal/secret"
 	"modora.local/server/internal/unattended"
 )
 
@@ -38,15 +42,22 @@ type UnattendedService interface {
 	GetRun(ctx context.Context, id string) (unattended.Run, []unattended.Decision, error)
 }
 
+type keyCanaryVerifier interface {
+	VerifyKeyCanary(ctx context.Context, box *secret.Box) error
+}
+
 // Options configures the HTTP router.
 type Options struct {
-	Build      config.BuildInfo
-	Store      ReadinessStore
-	KeyFile    string
-	WebAssets  fs.FS
-	Unattended UnattendedService
-	Auth       *auth.Service
-	Release    *release.Service
+	Build        config.BuildInfo
+	Store        ReadinessStore
+	KeyFile      string
+	Box          *secret.Box
+	Logger       *slog.Logger
+	LoginLimiter *auth.LoginRateLimiter
+	WebAssets    fs.FS
+	Unattended   UnattendedService
+	Auth         *auth.Service
+	Release      *release.Service
 }
 
 // ErrorResponse is the standard Modora JSON error payload.
@@ -63,14 +74,20 @@ const (
 	authKindKey       = "auth_kind"
 	tokenScopesKey    = "token_scopes"
 	sessionCookieName = "modora_session"
+	csrfCookieName    = "modora_csrf"
+	csrfHeaderName    = "X-CSRF-Token"
 )
 
 // NewRouter constructs the Gin engine for Modora.
 func NewRouter(opts Options) *gin.Engine {
+	if opts.LoginLimiter == nil {
+		opts.LoginLimiter = auth.NewLoginRateLimiter(0, 0, 0, nil)
+	}
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.Use(gin.Recovery())
+	r.Use(safeRecoveryMiddleware(opts.Logger))
 	r.Use(requestIDMiddleware())
+	r.Use(accessLogMiddleware(opts.Logger))
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -99,6 +116,17 @@ func NewRouter(opts Options) *gin.Engine {
 		}
 
 		keyStatus := auth.ValidateKeyFile(opts.KeyFile)
+		if keyStatus.Valid && opts.Box != nil {
+			if verifier, ok := opts.Store.(keyCanaryVerifier); ok {
+				if err := verifier.VerifyKeyCanary(ctx, opts.Box); err != nil {
+					keyStatus = auth.KeyStatus{
+						Configured: opts.KeyFile != "",
+						Valid:      false,
+						Error:      err.Error(),
+					}
+				}
+			}
+		}
 		checks["key"] = keyStatus
 		if !keyStatus.Valid {
 			ready = false
@@ -188,6 +216,7 @@ func requestIDMiddleware() gin.HandlerFunc {
 			reqID = newRequestID()
 		}
 		c.Set(requestIDKey, reqID)
+		c.Request = c.Request.WithContext(auditctx.WithRequestID(c.Request.Context(), reqID))
 		c.Header("X-Request-ID", reqID)
 		c.Next()
 	}
@@ -267,13 +296,6 @@ func authMiddleware(authSvc *auth.Service) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if origin := strings.TrimSpace(c.GetHeader("Origin")); origin != "" && isUnsafeMethod(c.Request.Method) {
-			if !sameOrigin(origin, c.Request.Host) {
-				writeError(c, http.StatusForbidden, "CSRF_ORIGIN_REJECTED", "cross-origin write request rejected")
-				c.Abort()
-				return
-			}
-		}
 		if rawAuth := strings.TrimSpace(c.GetHeader("Authorization")); strings.HasPrefix(strings.ToLower(rawAuth), "bearer ") {
 			rawToken := strings.TrimSpace(rawAuth[len("Bearer "):])
 			info, ok, err := authSvc.VerifyAPIToken(c.Request.Context(), rawToken)
@@ -303,6 +325,11 @@ func authMiddleware(authSvc *auth.Service) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		if isUnsafeMethod(c.Request.Method) && !checkCrossOrigin(c) {
+			writeError(c, http.StatusForbidden, "CSRF_ORIGIN_REJECTED", "cross-origin write request rejected")
+			c.Abort()
+			return
+		}
 		rawSession := sessionTokenFromRequest(c)
 		ok, err := authSvc.ValidateSession(c.Request.Context(), rawSession)
 		if err != nil {
@@ -312,6 +339,11 @@ func authMiddleware(authSvc *auth.Service) gin.HandlerFunc {
 		}
 		if !ok {
 			writeError(c, http.StatusUnauthorized, "UNAUTHENTICATED", "请先登录")
+			c.Abort()
+			return
+		}
+		if isUnsafeMethod(c.Request.Method) && !auth.ValidateCSRFToken(rawSession, strings.TrimSpace(c.GetHeader(csrfHeaderName))) {
+			writeError(c, http.StatusForbidden, "CSRF_TOKEN_INVALID", "invalid or missing CSRF token")
 			c.Abort()
 			return
 		}
@@ -328,6 +360,23 @@ func isUnsafeMethod(method string) bool {
 	default:
 		return true
 	}
+}
+
+func checkCrossOrigin(c *gin.Context) bool {
+	if strings.EqualFold(strings.TrimSpace(c.GetHeader("Sec-Fetch-Site")), "cross-site") {
+		return false
+	}
+	if origin := strings.TrimSpace(c.GetHeader("Origin")); origin != "" {
+		return sameOrigin(origin, c.Request.Host)
+	}
+	if referer := strings.TrimSpace(c.GetHeader("Referer")); referer != "" {
+		u, err := url.Parse(referer)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return false
+		}
+		return sameOrigin(u.Scheme+"://"+u.Host, c.Request.Host)
+	}
+	return true
 }
 
 func sameOrigin(origin, host string) bool {
