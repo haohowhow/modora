@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSpace, NText, useMessage } from 'naive-ui'
 import AppIcons from './AppIcons.vue'
 import { useModoraStore } from '../composables/useModoraStore'
@@ -8,7 +8,8 @@ import { navigateTo } from '../composables/useRouter'
 const store = useModoraStore()
 const message = useMessage()
 
-const password = ref('modora-demo')
+const isMockMode = computed(() => store.metaStatus.value.mode === 'mock')
+const password = ref(store.metaStatus.value.mode === 'mock' ? 'modora-demo' : '')
 const loading = ref(false)
 
 async function handleLogin() {
@@ -59,8 +60,11 @@ async function handleLogin() {
           </div>
         </NSpace>
 
-        <NAlert type="info" :show-icon="false">
+        <NAlert v-if="isMockMode" type="info" :show-icon="false">
           当前为体验模式，直接点击下方按钮或输入任意密码即可进入。
+        </NAlert>
+        <NAlert v-else-if="!store.metaStatus.value.backendOnline" type="warning" :show-icon="false">
+          暂未检测到后端服务，请确认 Go 服务已启动后再登录。
         </NAlert>
 
         <NForm label-placement="top" :show-feedback="false" @submit.prevent="handleLogin">
@@ -69,7 +73,7 @@ async function handleLogin() {
               v-model:value="password"
               type="password"
               show-password-on="click"
-              placeholder="输入任意密码即可进入"
+              :placeholder="isMockMode ? '输入任意密码即可进入' : '请输入管理员密码'"
               @keyup.enter="handleLogin"
             />
           </NFormItem>

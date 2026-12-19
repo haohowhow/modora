@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import { apiService, compileSubscriptionPreview } from '../api'
+import { ApiError, apiService, compileSubscriptionPreview } from '../api'
 import type {
   CreateApiTokenRequest,
   CreateSubscriptionRequest,
@@ -23,7 +23,8 @@ const THEME_STORAGE_KEY = 'modora_theme_mode'
 
 const initialized = ref(false)
 const loading = ref(false)
-const authenticated = ref(true)
+const authenticated = ref(apiService.mode === 'mock')
+const bootstrapError = ref<string | null>(null)
 const isDark = ref(
   typeof window !== 'undefined' && window.localStorage?.getItem(THEME_STORAGE_KEY) === 'dark',
 )
@@ -94,18 +95,33 @@ export function useModoraStore() {
     return status
   }
 
+  function clearProtectedState(): void {
+    modules.value = []
+    subscriptions.value = []
+    releasesBySub.value = {}
+    policyAllowlist.value = []
+    apiTokens.value = []
+    auditEvents.value = []
+  }
+
   async function refreshAll(): Promise<void> {
     loading.value = true
     try {
-      const [sessionRes, mods, subs, policies, tokens, audits] = await Promise.all([
-        apiService.getSession(),
+      const sessionRes = await apiService.getSession()
+      authenticated.value = sessionRes.authenticated
+      if (!sessionRes.authenticated) {
+        clearProtectedState()
+        initialized.value = true
+        return
+      }
+
+      const [mods, subs, policies, tokens, audits] = await Promise.all([
         apiService.listModules(),
         apiService.listSubscriptions(),
         apiService.getPolicyAllowlist(),
         apiService.listApiTokens(),
         apiService.listAuditEvents(),
       ])
-      authenticated.value = sessionRes.authenticated
       modules.value = mods
       subscriptions.value = subs
       policyAllowlist.value = policies
@@ -117,14 +133,47 @@ export function useModoraStore() {
       )
       releasesBySub.value = Object.fromEntries(relEntries)
       initialized.value = true
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        authenticated.value = false
+        clearProtectedState()
+        initialized.value = true
+        return
+      }
+      throw err
     } finally {
       loading.value = false
     }
   }
 
+  function isTransientBootstrapError(err: unknown): boolean {
+    if (err instanceof TypeError) return true
+    if (err instanceof ApiError && err.status >= 500) return true
+    return false
+  }
+
   async function bootstrap(): Promise<void> {
     if (initialized.value) return
-    await Promise.all([refreshAll(), refreshMeta()])
+    bootstrapError.value = null
+    const metaPromise = refreshMeta()
+    const maxAttempts = apiService.mode === 'http' ? 4 : 1
+    let lastError: unknown
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        await refreshAll()
+        await metaPromise
+        return
+      } catch (err) {
+        lastError = err
+        if (attempt < maxAttempts && isTransientBootstrapError(err)) {
+          await new Promise((resolve) => setTimeout(resolve, 800))
+          continue
+        }
+        break
+      }
+    }
+    await metaPromise
+    bootstrapError.value = lastError instanceof Error ? lastError.message : String(lastError)
   }
 
   async function login(password: string): Promise<void> {
@@ -136,7 +185,11 @@ export function useModoraStore() {
   async function logout(): Promise<void> {
     await apiService.logout()
     authenticated.value = false
-    auditEvents.value = await apiService.listAuditEvents()
+    if (apiService.mode === 'mock') {
+      auditEvents.value = await apiService.listAuditEvents()
+    } else {
+      clearProtectedState()
+    }
   }
 
   async function importModulesFromUrls(urls: string[]) {
@@ -283,6 +336,7 @@ export function useModoraStore() {
     initialized,
     loading,
     authenticated,
+    bootstrapError,
     isDark,
     metaStatus,
     modules,

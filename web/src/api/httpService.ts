@@ -38,7 +38,11 @@ function readCookie(name: string): string | undefined {
   return undefined
 }
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function requestJson<T>(
+  path: string,
+  init: RequestInit = {},
+  fallbackCsrfToken?: string,
+): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
   if (init.body && !headers.has('Content-Type')) {
@@ -46,7 +50,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
   }
   const method = (init.method ?? 'GET').toUpperCase()
   if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && !headers.has('X-CSRF-Token')) {
-    const csrfToken = readCookie('modora_csrf')
+    const csrfToken = readCookie('modora_csrf') ?? fallbackCsrfToken
     if (csrfToken) {
       headers.set('X-CSRF-Token', csrfToken)
     }
@@ -91,6 +95,11 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
  * Endpoints align with DEVELOPMENT.md Section 6 and docs/openapi.yaml.
  */
 export function createHttpService(): ModoraApi {
+  let cachedCsrfToken: string | undefined
+
+  const req = <T>(path: string, init: RequestInit = {}) =>
+    requestJson<T>(path, init, cachedCsrfToken)
+
   return {
     mode: 'http',
 
@@ -115,111 +124,119 @@ export function createHttpService(): ModoraApi {
       }
     },
 
-    getSession() {
-      return requestJson<{ authenticated: boolean }>('/api/v1/sessions/current')
+    async getSession() {
+      const res = await req<{ authenticated: boolean; csrfToken?: string }>('/api/v1/sessions/current')
+      cachedCsrfToken = res.authenticated ? res.csrfToken : undefined
+      return { authenticated: res.authenticated }
     },
 
-    login(password: string) {
-      return requestJson<{ authenticated: boolean }>('/api/v1/sessions', {
+    async login(password: string) {
+      const res = await req<{ authenticated: boolean; csrfToken?: string }>('/api/v1/sessions', {
         method: 'POST',
         body: JSON.stringify({ password }),
       })
+      cachedCsrfToken = res.csrfToken
+      return { authenticated: res.authenticated }
     },
 
     async logout() {
-      await requestJson<void>('/api/v1/sessions/current', { method: 'DELETE' })
+      try {
+        await req<void>('/api/v1/sessions/current', { method: 'DELETE' })
+      } finally {
+        cachedCsrfToken = undefined
+      }
     },
 
     listModules() {
-      return requestJson<ModuleInstance[]>('/api/v1/modules')
+      return req<ModuleInstance[]>('/api/v1/modules')
     },
 
     getModule(id: string) {
-      return requestJson<ModuleInstance>(`/api/v1/modules/${encodeURIComponent(id)}`)
+      return req<ModuleInstance>(`/api/v1/modules/${encodeURIComponent(id)}`)
     },
 
     importModulesFromUrls(urls: string[]) {
-      return requestJson<BatchImportLineResult[]>('/api/v1/modules', {
+      return req<BatchImportLineResult[]>('/api/v1/modules', {
         method: 'POST',
         body: JSON.stringify({ mode: 'batch_urls', urls }),
       })
     },
 
-    importModuleFromText(req: ImportTextRequest) {
-      return requestJson<ModuleInstance>('/api/v1/modules', {
+    importModuleFromText(payload: ImportTextRequest) {
+      return req<ModuleInstance>('/api/v1/modules', {
         method: 'POST',
-        body: JSON.stringify(req),
+        body: JSON.stringify(payload),
       })
     },
 
     updateModule(id: string, patch: { alias?: string; enabled?: boolean }) {
-      return requestJson<ModuleInstance>(`/api/v1/modules/${encodeURIComponent(id)}`, {
+      return req<ModuleInstance>(`/api/v1/modules/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         body: JSON.stringify(patch),
       })
     },
 
     async archiveModule(id: string) {
-      await requestJson<void>(`/api/v1/modules/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      await req<void>(`/api/v1/modules/${encodeURIComponent(id)}`, { method: 'DELETE' })
     },
 
     duplicateInstance(sourceModuleId: string, alias: string) {
-      return requestJson<ModuleInstance>('/api/v1/modules', {
+      return req<ModuleInstance>('/api/v1/modules', {
         method: 'POST',
         body: JSON.stringify({ mode: 'clone_source', source_module_id: sourceModuleId, alias }),
       })
     },
 
     checkModuleUpdates(id: string) {
-      return requestJson<ModuleInstance>(`/api/v1/modules/${encodeURIComponent(id)}/updates`, {
+      return req<ModuleInstance>(`/api/v1/modules/${encodeURIComponent(id)}/updates`, {
         method: 'POST',
       })
     },
 
     checkAllUpdates() {
-      return requestJson<{ checked: number; withUpdates: number }>('/api/v1/modules/updates/check-all', {
+      return req<{ checked: number; withUpdates: number }>('/api/v1/modules/updates/check-all', {
         method: 'POST',
       })
     },
 
     acceptModuleCandidate(id: string) {
-      return requestJson<ModuleInstance>(`/api/v1/modules/${encodeURIComponent(id)}/updates/accept`, {
+      return req<ModuleInstance>(`/api/v1/modules/${encodeURIComponent(id)}/updates/accept`, {
         method: 'POST',
       })
     },
 
     dismissModuleCandidate(id: string) {
-      return requestJson<ModuleInstance>(`/api/v1/modules/${encodeURIComponent(id)}/updates/dismiss`, {
+      return req<ModuleInstance>(`/api/v1/modules/${encodeURIComponent(id)}/updates/dismiss`, {
         method: 'POST',
       })
     },
 
     getModuleArguments(id: string) {
-      return requestJson<ArgumentView[]>(`/api/v1/modules/${encodeURIComponent(id)}/arguments`)
+      return req<ArgumentView[]>(`/api/v1/modules/${encodeURIComponent(id)}/arguments`)
     },
 
-    patchModuleArguments(id: string, req: PatchModuleArgumentsRequest) {
-      return requestJson<PatchModuleArgumentsResponse>(
+    patchModuleArguments(id: string, payload: PatchModuleArgumentsRequest) {
+      return req<PatchModuleArgumentsResponse>(
         `/api/v1/modules/${encodeURIComponent(id)}/arguments`,
         {
           method: 'PATCH',
-          body: JSON.stringify(req),
+          body: JSON.stringify(payload),
         },
       )
     },
 
     listSubscriptions() {
-      return requestJson<Subscription[]>('/api/v1/subscriptions')
+      return req<Subscription[]>('/api/v1/subscriptions')
     },
 
     getSubscription(id: string) {
-      return requestJson<Subscription>(`/api/v1/subscriptions/${encodeURIComponent(id)}`)
+      return req<Subscription>(`/api/v1/subscriptions/${encodeURIComponent(id)}`)
     },
 
-    createSubscription(req: CreateSubscriptionRequest) {
-      return requestJson<CreateSubscriptionResponse>('/api/v1/subscriptions', {
+    createSubscription(payload: CreateSubscriptionRequest) {
+      return req<CreateSubscriptionResponse>('/api/v1/subscriptions', {
         method: 'POST',
-        body: JSON.stringify(req),
+        body: JSON.stringify(payload),
       })
     },
 
@@ -232,14 +249,14 @@ export function createHttpService(): ModoraApi {
         autoPublishPolicy?: AutoPublishPolicy
       },
     ) {
-      return requestJson<Subscription>(`/api/v1/subscriptions/${encodeURIComponent(id)}`, {
+      return req<Subscription>(`/api/v1/subscriptions/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         body: JSON.stringify(patch),
       })
     },
 
     rotateSubscriptionToken(id: string) {
-      return requestJson<RotateTokenResponse>(
+      return req<RotateTokenResponse>(
         `/api/v1/subscriptions/${encodeURIComponent(id)}/token/rotate`,
         { method: 'POST' },
       )
@@ -250,7 +267,7 @@ export function createHttpService(): ModoraApi {
       members: SubscriptionMember[],
       ifMatchRevision: number,
     ) {
-      return requestJson<Subscription>(`/api/v1/subscriptions/${encodeURIComponent(id)}/members`, {
+      return req<Subscription>(`/api/v1/subscriptions/${encodeURIComponent(id)}/members`, {
         method: 'PUT',
         headers: {
           'If-Match': String(ifMatchRevision),
@@ -260,40 +277,40 @@ export function createHttpService(): ModoraApi {
     },
 
     createPreview(subscriptionId: string) {
-      return requestJson<SubscriptionPreview>(
+      return req<SubscriptionPreview>(
         `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/previews`,
         { method: 'POST' },
       )
     },
 
-    publishRelease(subscriptionId: string, req: PublishReleaseRequest) {
-      return requestJson<PublishReleaseResponse>(
+    publishRelease(subscriptionId: string, payload: PublishReleaseRequest) {
+      return req<PublishReleaseResponse>(
         `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/releases`,
         {
           method: 'POST',
           headers: {
-            'Idempotency-Key': req.idempotencyKey,
+            'Idempotency-Key': payload.idempotencyKey,
           },
-          body: JSON.stringify(req),
+          body: JSON.stringify(payload),
         },
       )
     },
 
     listReleases(subscriptionId: string) {
-      return requestJson<ReleaseRecord[]>(
+      return req<ReleaseRecord[]>(
         `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/releases`,
       )
     },
 
     togglePinRelease(subscriptionId: string, releaseId: string) {
-      return requestJson<ReleaseRecord>(
+      return req<ReleaseRecord>(
         `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/releases/${encodeURIComponent(releaseId)}/pin`,
         { method: 'POST' },
       )
     },
 
     rollbackSubscription(subscriptionId: string, releaseId: string) {
-      return requestJson<{ subscription: Subscription; release: ReleaseRecord }>(
+      return req<{ subscription: Subscription; release: ReleaseRecord }>(
         `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/rollback`,
         {
           method: 'POST',
@@ -303,35 +320,35 @@ export function createHttpService(): ModoraApi {
     },
 
     getPolicyAllowlist() {
-      return requestJson<string[]>('/api/v1/policies')
+      return req<string[]>('/api/v1/policies')
     },
 
     updatePolicyAllowlist(policies: string[]) {
-      return requestJson<string[]>('/api/v1/policies', {
+      return req<string[]>('/api/v1/policies', {
         method: 'PUT',
         body: JSON.stringify({ policies }),
       })
     },
 
     listApiTokens() {
-      return requestJson<ApiTokenRecord[]>('/api/v1/tokens')
+      return req<ApiTokenRecord[]>('/api/v1/tokens')
     },
 
-    createApiToken(req: CreateApiTokenRequest) {
-      return requestJson<CreateApiTokenResponse>('/api/v1/tokens', {
+    createApiToken(payload: CreateApiTokenRequest) {
+      return req<CreateApiTokenResponse>('/api/v1/tokens', {
         method: 'POST',
-        body: JSON.stringify(req),
+        body: JSON.stringify(payload),
       })
     },
 
     revokeApiToken(id: string) {
-      return requestJson<ApiTokenRecord>(`/api/v1/tokens/${encodeURIComponent(id)}/revoke`, {
+      return req<ApiTokenRecord>(`/api/v1/tokens/${encodeURIComponent(id)}/revoke`, {
         method: 'POST',
       })
     },
 
     listAuditEvents() {
-      return requestJson<AuditEventRecord[]>('/api/v1/audit-events')
+      return req<AuditEventRecord[]>('/api/v1/audit-events')
     },
 
     async resetDemoData() {

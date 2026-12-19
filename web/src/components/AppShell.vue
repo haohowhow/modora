@@ -62,7 +62,9 @@ function go(path: string) {
 
 async function handleLockPreview() {
   await store.logout()
-  message.info('已锁定，输入任意密码可再次进入')
+  message.info(
+    store.metaStatus.value.mode === 'mock' ? '已锁定，输入任意密码可再次进入' : '已退出登录',
+  )
   navigateTo('/login')
 }
 </script>
