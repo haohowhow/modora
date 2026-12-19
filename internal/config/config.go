@@ -33,12 +33,13 @@ func CurrentBuildInfo() BuildInfo {
 
 // Config holds runtime settings loaded from MODORA_* environment variables.
 type Config struct {
-	Listen         string
-	DBPath         string
-	PublicURL      string
-	KeyFile        string
-	CheckInterval  time.Duration
-	RetainReleases int
+	Listen            string
+	DBPath            string
+	PublicURL         string
+	KeyFile           string
+	CheckInterval     time.Duration
+	RetainReleases    int
+	UnattendedEnabled bool
 }
 
 // Load reads runtime configuration from environment variables with safe development defaults.
@@ -66,6 +67,14 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("invalid MODORA_RETAIN_RELEASES %q: must be >= 1", raw)
 		}
 		cfg.RetainReleases = n
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("MODORA_UNATTENDED")); raw != "" {
+		enabled, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid MODORA_UNATTENDED %q: must be a boolean", raw)
+		}
+		cfg.UnattendedEnabled = enabled
 	}
 
 	return cfg, nil

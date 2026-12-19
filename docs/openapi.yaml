@@ -3,8 +3,10 @@ info:
   title: Modora API
   version: 0.1.0-dev
   description: |
-    Self-hosted Surge module aggregation service API.
-    See DEVELOPMENT.md Section 6 for contract evolution across milestones.
+    Self-hosted Surge module aggregation service backend prototype.
+    Management endpoints use a session cookie (HttpOnly, SameSite=Lax) or a
+    scoped Bearer API token. Subscription download endpoints use the
+    per-subscription token embedded in the URL.
 servers:
   - url: http://127.0.0.1:8765
     description: Local development server
@@ -33,76 +35,924 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [name, version, commit, build_time, schema_version, webui_embedded]
                 properties:
-                  name:
-                    type: string
-                  version:
-                    type: string
-                  commit:
-                    type: string
-                  build_time:
-                    type: string
-                  schema_version:
-                    type: string
-                  webui_embedded:
-                    type: boolean
+                  name: { type: string }
+                  version: { type: string }
+                  commit: { type: string }
+                  build_time: { type: string }
+                  schema_version: { type: string }
+                  webui_embedded: { type: boolean }
   /api/v1/sessions:
     post:
-      summary: Create administrator session (planned M3)
+      summary: Create administrator session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              additionalProperties: false
+              properties:
+                password: { type: string }
       responses:
-        '501':
-          description: Not yet implemented
+        '200':
+          description: Authenticated; sets HttpOnly session cookie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  authenticated: { type: boolean }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v1/sessions/current:
+    get:
+      summary: Check current session status
+      responses:
+        '200':
+          description: Authentication state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  authenticated: { type: boolean }
+    delete:
+      summary: Revoke current session and clear cookie
+      responses:
+        '204': { description: Logged out }
   /api/v1/modules:
     get:
-      summary: List module instances (planned M2/M3)
+      summary: List active module instances
       responses:
-        '501':
-          description: Not yet implemented
+        '200':
+          description: Module instances
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ModuleInstance' }
+        '401': { $ref: '#/components/responses/Error' }
     post:
-      summary: Import module instance from URL, text, or file (planned M2/M3)
+      summary: Import text/file, batch-import URLs, or clone an instance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { type: string, enum: [batch_urls, clone_source] }
+                urls:
+                  type: array
+                  items: { type: string }
+                source_module_id: { type: string }
+                sourceModuleId: { type: string }
+                kind: { type: string, enum: [text, file] }
+                alias: { type: string }
+                sourceLabel: { type: string }
+                rawContent: { type: string }
       responses:
-        '501':
-          description: Not yet implemented
+        '200':
+          description: Batch URL results
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/BatchImportLineResult' }
+        '201':
+          description: Imported or cloned instance
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModuleInstance' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/modules/updates/check-all:
+    post:
+      summary: Check all upstream sources, deduplicated by source
+      responses:
+        '200':
+          description: Check summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checked: { type: integer }
+                  withUpdates: { type: integer }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/modules/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ModuleId'
+    get:
+      summary: Get module instance
+      responses:
+        '200':
+          description: Module instance
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModuleInstance' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      summary: Update alias/enabled state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                alias: { type: string }
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Updated instance
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModuleInstance' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      summary: Archive unused module instance (409 if referenced)
+      responses:
+        '204': { description: Archived }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/modules/{id}/updates:
+    parameters:
+      - $ref: '#/components/parameters/ModuleId'
+    post:
+      summary: Check upstream for a candidate version
+      responses:
+        '200':
+          description: Module instance with optional candidateUpdate
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModuleInstance' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/modules/{id}/updates/accept:
+    parameters:
+      - $ref: '#/components/parameters/ModuleId'
+    post:
+      summary: Accept pending source candidate
+      responses:
+        '200':
+          description: Updated module
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModuleInstance' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/modules/{id}/updates/dismiss:
+    parameters:
+      - $ref: '#/components/parameters/ModuleId'
+    post:
+      summary: Dismiss pending source candidate
+      responses:
+        '200':
+          description: Updated module
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModuleInstance' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/modules/{id}/arguments:
+    parameters:
+      - $ref: '#/components/parameters/ModuleId'
+    get:
+      summary: List argument definitions and effective values
+      responses:
+        '200':
+          description: Argument views
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ArgumentView' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      summary: Set/unset instance argument values and sensitive markers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                set:
+                  type: object
+                  additionalProperties: { type: string }
+                unset:
+                  type: array
+                  items: { type: string }
+                sensitiveArgs:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: Updated module and impacted subscriptions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  module: { $ref: '#/components/schemas/ModuleInstance' }
+                  impactedSubscriptions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        slug: { type: string }
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/subscriptions:
     get:
-      summary: List subscriptions (planned M3)
+      summary: List subscriptions
       responses:
-        '501':
-          description: Not yet implemented
+        '200':
+          description: Subscriptions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Subscription' }
+        default: { $ref: '#/components/responses/Error' }
     post:
-      summary: Create subscription (planned M3)
+      summary: Create subscription and return one-time download URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, slug, platform, coreVersion, autoPublishPolicy]
+              additionalProperties: false
+              properties:
+                name: { type: string }
+                slug: { type: string }
+                platform: { type: string, enum: [ios, macos] }
+                coreVersion: { type: string }
+                autoPublishPolicy: { type: string, enum: [manual, safe, paused] }
       responses:
-        '501':
-          description: Not yet implemented
+        '201':
+          description: Created subscription with one-time URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription: { $ref: '#/components/schemas/Subscription' }
+                  oneTimeDownloadUrl: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+    get:
+      summary: Get subscription
+      responses:
+        '200':
+          description: Subscription
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscription' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      summary: Update subscription settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string }
+                platform: { type: string, enum: [ios, macos] }
+                coreVersion: { type: string }
+                autoPublishPolicy: { type: string, enum: [manual, safe, paused] }
+      responses:
+        '200':
+          description: Updated subscription
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscription' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}/token/rotate:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+    post:
+      summary: Rotate subscription download token and return one-time URL
+      responses:
+        '200':
+          description: Updated subscription and one-time URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription: { $ref: '#/components/schemas/Subscription' }
+                  oneTimeDownloadUrl: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}/members:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+    put:
+      summary: Replace ordered subscription members (If-Match draft revision)
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [members]
+              properties:
+                members:
+                  type: array
+                  items: { $ref: '#/components/schemas/SubscriptionMember' }
+      responses:
+        '200':
+          description: Updated subscription
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscription' }
+        '412': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}/previews:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+    post:
+      summary: Compile and persist an immutable preview
+      responses:
+        '201':
+          description: Preview with diagnostics, diff, and risks
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SubscriptionPreview' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}/releases:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+    get:
+      summary: List releases newest first
+      responses:
+        '200':
+          description: Releases
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ReleaseRecord' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      summary: Atomically publish a preview (supports Idempotency-Key)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [previewId, expectedInputDigest, expectedArtifactDigest, confirmedRiskIds, idempotencyKey]
+              properties:
+                previewId: { type: string }
+                expectedInputDigest: { type: string }
+                expectedArtifactDigest: { type: string }
+                confirmedRiskIds:
+                  type: array
+                  items: { type: string }
+                idempotencyKey: { type: string }
+      responses:
+        '201':
+          description: Published release or duplicate skip
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription: { $ref: '#/components/schemas/Subscription' }
+                  release:
+                    oneOf:
+                      - $ref: '#/components/schemas/ReleaseRecord'
+                      - type: 'null'
+                  skippedDuplicate: { type: boolean }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}/releases/{releaseId}/pin:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+      - name: releaseId
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      summary: Toggle pinned state of a release
+      responses:
+        '200':
+          description: Updated release
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReleaseRecord' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/subscriptions/{id}/rollback:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+    post:
+      summary: Roll back by copying a historical release and pausing auto-publish
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [release_id]
+              properties:
+                release_id: { type: string }
+      responses:
+        '200':
+          description: New active release and subscription
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription: { $ref: '#/components/schemas/Subscription' }
+                  release: { $ref: '#/components/schemas/ReleaseRecord' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/policies:
+    get:
+      summary: Get known policy allowlist
+      responses:
+        '200':
+          description: Policies
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: string }
+    put:
+      summary: Replace known policy allowlist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [policies]
+              properties:
+                policies:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: Deduplicated policy list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/tokens:
+    get:
+      summary: List API tokens (masked)
+      responses:
+        '200':
+          description: API tokens
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ApiTokenRecord' }
+    post:
+      summary: Create scoped API token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                name: { type: string }
+                scopes:
+                  type: array
+                  items: { type: string, enum: [read, write_draft, publish, rollback] }
+                expiresInDays:
+                  type: [integer, 'null']
+      responses:
+        '201':
+          description: Token record and one-time secret
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { $ref: '#/components/schemas/ApiTokenRecord' }
+                  oneTimeSecret: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/tokens/{id}/revoke:
+    post:
+      summary: Revoke API token
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Revoked token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiTokenRecord' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/audit-events:
+    get:
+      summary: List recent audit events
+      responses:
+        '200':
+          description: Audit events
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AuditEventRecord' }
+  /api/v1/unattended:
+    get:
+      summary: Get unattended-mode status and latest run
+      responses:
+        '200':
+          description: Current unattended-mode snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UnattendedStatus' }
+    put:
+      summary: Enable or disable unattended mode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              additionalProperties: false
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Updated snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UnattendedStatus' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/unattended/runs:
+    get:
+      summary: List recent unattended runs
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Runs newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/UnattendedRun' }
+    post:
+      summary: Execute one unattended cycle synchronously
+      responses:
+        '201':
+          description: Completed or failed run
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UnattendedRun' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/v1/unattended/runs/{id}:
+    get:
+      summary: Get run and per-target decisions
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Run detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run: { $ref: '#/components/schemas/UnattendedRun' }
+                  decisions:
+                    type: array
+                    items: { $ref: '#/components/schemas/UnattendedDecision' }
+        '404': { $ref: '#/components/responses/Error' }
   /sub/{token}/{slug}.sgmodule:
     get:
-      summary: Download active compiled Surge module for token-bound subscription (planned M3)
+      summary: Download active compiled module for a subscription token
       parameters:
         - name: token
           in: path
           required: true
-          schema:
-            type: string
+          schema: { type: string }
         - name: slug
           in: path
           required: true
-          schema:
-            type: string
+          schema: { type: string }
+        - name: If-None-Match
+          in: header
+          required: false
+          schema: { type: string }
       responses:
         '200':
-          description: Compiled UTF-8 Surge module with strong ETag
+          description: Compiled UTF-8 Surge module with strong ETag and private cache
+          content:
+            text/plain:
+              schema: { type: string }
         '304':
           description: Not modified
+        '404': { $ref: '#/components/responses/Error' }
 components:
+  parameters:
+    ModuleId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    SubscriptionId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Error:
+      description: Structured error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
   schemas:
     ErrorResponse:
       type: object
       required: [code, message, request_id]
       properties:
-        code:
-          type: string
-        message:
-          type: string
-        request_id:
-          type: string
+        code: { type: string }
+        message: { type: string }
+        request_id: { type: string }
+        details:
+          type: object
+          additionalProperties: true
+    ModuleInstance:
+      type: object
+      properties:
+        id: { type: string }
+        sourceId: { type: string }
+        kind: { type: string, enum: [url, text, file] }
+        sourceLabel: { type: string }
+        maskedUrl: { type: string }
+        upstreamName: { type: string }
+        upstreamDesc: { type: string }
+        argumentsDesc: { type: string }
+        system: { type: string }
+        requirement: { type: string }
+        alias: { type: string }
+        enabled: { type: boolean }
+        revision: { type: integer }
+        sha256: { type: string }
+        rawContent: { type: string }
+        argumentDefs:
+          type: array
+          items: { $ref: '#/components/schemas/ArgumentDef' }
+        customValues:
+          type: object
+          additionalProperties: { type: string }
+        sensitiveArgs:
+          type: array
+          items: { type: string }
+        checkedAt: { type: string }
+        updatedAt: { type: string }
+        candidateUpdate: { $ref: '#/components/schemas/CandidateUpdate' }
+        archivedAt: { type: string }
+    ArgumentDef:
+      type: object
+      properties:
+        name: { type: string }
+        defaultValue: { type: string }
+        hasDefault: { type: boolean }
+        referencedLines:
+          type: array
+          items: { type: integer }
+        required: { type: boolean }
+        suggestedSensitive: { type: boolean }
+    ArgumentView:
+      type: object
+      properties:
+        name: { type: string }
+        defaultValue: { type: string }
+        hasDefault: { type: boolean }
+        customValue: { type: string }
+        hasCustomValue: { type: boolean }
+        effectiveValue: { type: string }
+        source: { type: string, enum: [default, instance, subscription, missing] }
+        isSensitive: { type: boolean }
+        referencedLines:
+          type: array
+          items: { type: integer }
+        required: { type: boolean }
+    CandidateUpdate:
+      type: object
+      properties:
+        versionId: { type: string }
+        sha256: { type: string }
+        rawContent: { type: string }
+        detectedAt: { type: string }
+        riskFlags:
+          type: array
+          items: { type: string }
+        summary: { type: string }
+    SubscriptionMember:
+      type: object
+      required: [instanceId, enabled, overrides]
+      properties:
+        instanceId: { type: string }
+        position: { type: integer }
+        enabled: { type: boolean }
+        overrides:
+          type: object
+          additionalProperties: { type: string }
+    Subscription:
+      type: object
+      properties:
+        id: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        platform: { type: string, enum: [ios, macos] }
+        coreVersion: { type: string }
+        draftRevision: { type: integer }
+        activeReleaseId: { type: [string, 'null'] }
+        autoPublishPolicy: { type: string, enum: [manual, safe, paused] }
+        tokenMask: { type: string }
+        downloadUrlPreview: { type: string }
+        members:
+          type: array
+          items: { $ref: '#/components/schemas/SubscriptionMember' }
+        lastUpstreamCheckAt: { type: string }
+        lastPublishedAt: { type: [string, 'null'] }
+        lastDownloadedAt: { type: [string, 'null'] }
+        hasPendingDraft: { type: boolean }
+        createdAt: { type: string }
+        updatedAt: { type: string }
+    DiagnosticItem:
+      type: object
+      properties:
+        id: { type: string }
+        code: { type: string }
+        severity: { type: string, enum: [error, warning, info] }
+        instanceId: { type: string }
+        instanceAlias: { type: string }
+        section: { type: string }
+        line: { type: integer }
+        message: { type: string }
+        suggestion: { type: string }
+        related: { type: string }
+    RiskItem:
+      type: object
+      properties:
+        id: { type: string }
+        code: { type: string }
+        title: { type: string }
+        detail: { type: string }
+        instanceAlias: { type: string }
+    DiffLine:
+      type: object
+      properties:
+        type: { type: string, enum: [context, add, remove, header] }
+        oldLine: { type: integer }
+        newLine: { type: integer }
+        text: { type: string }
+    SubscriptionPreview:
+      type: object
+      properties:
+        id: { type: string }
+        subscriptionId: { type: string }
+        draftRevision: { type: integer }
+        inputDigest: { type: string }
+        artifactDigest: { type: string }
+        artifact: { type: string }
+        diffLines:
+          type: array
+          items: { $ref: '#/components/schemas/DiffLine' }
+        changeSummary: { type: object, additionalProperties: true }
+        diagnostics:
+          type: array
+          items: { $ref: '#/components/schemas/DiagnosticItem' }
+        risks:
+          type: array
+          items: { $ref: '#/components/schemas/RiskItem' }
+        unchangedFromActive: { type: boolean }
+        blocked: { type: boolean }
+        expiresAt: { type: string }
+        createdAt: { type: string }
+    ReleaseRecord:
+      type: object
+      properties:
+        id: { type: string }
+        subscriptionId: { type: string }
+        seq: { type: integer }
+        sha256: { type: string }
+        artifact: { type: string }
+        inputSnapshot:
+          type: array
+          items: { type: object, additionalProperties: true }
+        pinned: { type: boolean }
+        createdBy: { type: string }
+        rollbackFromReleaseId: { type: string }
+        rollbackFromSeq: { type: integer }
+        createdAt: { type: string }
+    BatchImportLineResult:
+      type: object
+      properties:
+        id: { type: string }
+        input: { type: string }
+        status: { type: string, enum: [success, error] }
+        instanceId: { type: string }
+        alias: { type: string }
+        errorCode: { type: string }
+        errorMessage: { type: string }
+    ApiTokenRecord:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        mask: { type: string }
+        scopes:
+          type: array
+          items: { type: string }
+        expiresAt: { type: [string, 'null'] }
+        revokedAt: { type: [string, 'null'] }
+        lastUsedAt: { type: [string, 'null'] }
+        createdAt: { type: string }
+    AuditEventRecord:
+      type: object
+      properties:
+        id: { type: string }
+        actor: { type: string }
+        action: { type: string }
+        targetType: { type: string }
+        targetId: { type: string }
+        targetLabel: { type: string }
+        outcome: { type: string }
+        requestId: { type: string }
+        detail: { type: string }
+        createdAt: { type: string }
+    UnattendedStatus:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        interval_seconds: { type: integer }
+        running: { type: boolean }
+        updated_by: { type: string }
+        updated_at: { type: string }
+        last_run:
+          oneOf:
+            - $ref: '#/components/schemas/UnattendedRun'
+            - type: 'null'
+    UnattendedRun:
+      type: object
+      properties:
+        id: { type: string }
+        trigger: { type: string, enum: [schedule, manual] }
+        status: { type: string, enum: [running, completed, failed] }
+        started_at: { type: string }
+        finished_at: { type: [string, 'null'] }
+        published_count: { type: integer }
+        paused_count: { type: integer }
+        skipped_count: { type: integer }
+        failed_count: { type: integer }
+        noop_count: { type: integer }
+        summary: { type: object, additionalProperties: true }
+        error_message: { type: string }
+    UnattendedDecision:
+      type: object
+      properties:
+        id: { type: integer }
+        run_id: { type: string }
+        target_type: { type: string }
+        target_id: { type: string }
+        target_label: { type: string }
+        outcome: { type: string, enum: [published, paused, skipped, failed, noop] }
+        reason_code: { type: string }
+        risk_flags:
+          type: array
+          items: { type: string }
+        detail: { type: object, additionalProperties: true }
+        created_at: { type: string }

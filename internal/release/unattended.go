@@ -1,0 +1,299 @@
+package release
+
+import (
+	"context"
+	"strings"
+
+	"modora.local/server/internal/unattended"
+)
+
+type sourceRefreshRunner struct {
+	svc *Service
+}
+
+func (r *sourceRefreshRunner) Name() string { return "source-refresh" }
+
+func (r *sourceRefreshRunner) Run(ctx context.Context) ([]unattended.Decision, error) {
+	rows, err := r.svc.db.QueryContext(ctx, `
+SELECT DISTINCT s.id
+FROM sources s JOIN instances i ON i.source_id = s.id
+WHERE s.kind = 'url' AND i.archived_at IS NULL
+  AND (s.next_check_at IS NULL OR s.next_check_at = '' OR s.next_check_at <= ?)
+ORDER BY s.id ASC`, formatTime(r.svc.now()))
+	if err != nil {
+		return nil, err
+	}
+	sourceIDs := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		sourceIDs = append(sourceIDs, id)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	decisions := make([]unattended.Decision, 0)
+	for _, sourceID := range sourceIDs {
+		now := r.svc.now()
+		outcome, err := r.svc.checkSource(ctx, "unattended", sourceID)
+		if err != nil {
+			reason := "UPSTREAM_ERROR"
+			if relErr, ok := err.(*Error); ok {
+				reason = relErr.Code
+			}
+			decisions = append(decisions, unattended.Decision{
+				TargetType:  "source",
+				TargetID:    sourceID,
+				TargetLabel: sourceID,
+				Outcome:     unattended.OutcomeFailed,
+				ReasonCode:  reason,
+				RiskFlags:   []string{},
+				Detail:      map[string]any{"error": err.Error()},
+				CreatedAt:   now,
+			})
+			continue
+		}
+		if outcome.Candidate == nil {
+			reason := "NO_CHANGE"
+			if outcome.NotModified {
+				reason = "NOT_MODIFIED"
+			}
+			decisions = append(decisions, unattended.Decision{
+				TargetType:  "source",
+				TargetID:    sourceID,
+				TargetLabel: sourceID,
+				Outcome:     unattended.OutcomeNoop,
+				ReasonCode:  reason,
+				RiskFlags:   []string{},
+				CreatedAt:   now,
+			})
+			continue
+		}
+		flags := outcome.Candidate.RiskFlags
+		if flags == nil {
+			flags = []string{}
+		}
+		if len(flags) > 0 {
+			decisions = append(decisions, unattended.Decision{
+				TargetType:  "source",
+				TargetID:    sourceID,
+				TargetLabel: sourceID,
+				Outcome:     unattended.OutcomePaused,
+				ReasonCode:  "RISK_REVIEW_REQUIRED",
+				RiskFlags:   append([]string{}, flags...),
+				Detail:      map[string]any{"versionId": outcome.Candidate.VersionID, "summary": outcome.Candidate.Summary},
+				CreatedAt:   now,
+			})
+			continue
+		}
+		versionID := outcome.Candidate.VersionID
+		// Safe candidate: promote it for all instances sharing this source.
+		var instanceID string
+		err = r.svc.db.QueryRowContext(ctx, `SELECT id FROM instances WHERE source_id = ? AND archived_at IS NULL ORDER BY created_at ASC LIMIT 1`, sourceID).Scan(&instanceID)
+		if err == nil {
+			_, err = r.svc.AcceptModuleCandidate(ctx, "unattended", instanceID)
+		}
+		if err != nil {
+			decisions = append(decisions, unattended.Decision{
+				TargetType:  "source",
+				TargetID:    sourceID,
+				TargetLabel: sourceID,
+				Outcome:     unattended.OutcomeFailed,
+				ReasonCode:  "ACCEPT_CANDIDATE_FAILED",
+				RiskFlags:   []string{},
+				Detail:      map[string]any{"error": err.Error()},
+				CreatedAt:   now,
+			})
+			continue
+		}
+		decisions = append(decisions, unattended.Decision{
+			TargetType:  "source",
+			TargetID:    sourceID,
+			TargetLabel: sourceID,
+			Outcome:     unattended.OutcomePublished,
+			ReasonCode:  "SAFE_SOURCE_UPDATE",
+			RiskFlags:   []string{},
+			Detail:      map[string]any{"versionId": versionID},
+			CreatedAt:   now,
+		})
+	}
+	return decisions, nil
+}
+
+type autoPublishRunner struct {
+	svc *Service
+}
+
+func (r *autoPublishRunner) Name() string { return "auto-publish" }
+
+func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, error) {
+	rows, err := r.svc.db.QueryContext(ctx, `SELECT id FROM subscriptions WHERE auto_publish_policy = 'safe' ORDER BY created_at ASC, rowid ASC`)
+	if err != nil {
+		return nil, err
+	}
+	subIDs := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		subIDs = append(subIDs, id)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	decisions := make([]unattended.Decision, 0)
+	for _, subID := range subIDs {
+		now := r.svc.now()
+		row, err := r.svc.loadSubscriptionRow(ctx, subID)
+		if err != nil {
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: subID,
+				Outcome: unattended.OutcomeFailed, ReasonCode: "LOAD_FAILED", RiskFlags: []string{},
+				Detail: map[string]any{"error": err.Error()}, CreatedAt: now,
+			})
+			continue
+		}
+		if row.ActiveReleaseID == "" {
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomeSkipped, ReasonCode: "NO_ACTIVE_RELEASE", RiskFlags: []string{},
+				CreatedAt: now,
+			})
+			continue
+		}
+		active, err := r.svc.loadReleaseRecord(ctx, row.ActiveReleaseID)
+		if err != nil {
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomeFailed, ReasonCode: "LOAD_RELEASE_FAILED", RiskFlags: []string{},
+				Detail: map[string]any{"error": err.Error()}, CreatedAt: now,
+			})
+			continue
+		}
+		data, err := r.svc.compilePreviewData(ctx, row, "", now)
+		if err != nil {
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomeFailed, ReasonCode: "COMPILE_FAILED", RiskFlags: []string{},
+				Detail: map[string]any{"error": err.Error()}, CreatedAt: now,
+			})
+			continue
+		}
+		if data.preview.Blocked {
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomeSkipped, ReasonCode: "DRAFT_BLOCKED", RiskFlags: []string{},
+				Detail: map[string]any{"diagnostics": len(data.preview.Diagnostics)}, CreatedAt: now,
+			})
+			continue
+		}
+		if active.SHA256 == data.preview.ArtifactDigest {
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomeNoop, ReasonCode: "NO_CHANGE", RiskFlags: []string{},
+				CreatedAt: now,
+			})
+			continue
+		}
+		assessment := unattended.AssessChange(active.Artifact, string(data.artifact))
+		riskFlags := make([]string, 0, len(assessment.Risks))
+		for _, risk := range assessment.Risks {
+			riskFlags = append(riskFlags, string(risk.Code))
+		}
+		if len(riskFlags) > 0 {
+			nowStr := formatTime(now)
+			if _, err := r.svc.db.ExecContext(ctx, `UPDATE subscriptions SET auto_publish_policy = 'paused', updated_at = ? WHERE id = ?`, nowStr, subID); err != nil {
+				return nil, err
+			}
+			_ = r.svc.recordAudit(ctx, "unattended", "subscription.auto_pause", "subscription", subID, row.Name, "blocked",
+				"检测到风险变更，已暂停自动发布："+strings.Join(riskFlags, ", "))
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomePaused, ReasonCode: "RISK_DETECTED", RiskFlags: riskFlags,
+				Detail: map[string]any{"summary": "检测到风险变更，已暂停自动发布"}, CreatedAt: now,
+			})
+			continue
+		}
+		if row.ManualDraft {
+			nowStr := formatTime(now)
+			if _, err := r.svc.db.ExecContext(ctx, `UPDATE subscriptions SET auto_publish_policy = 'paused', updated_at = ? WHERE id = ?`, nowStr, subID); err != nil {
+				return nil, err
+			}
+			_ = r.svc.recordAudit(ctx, "unattended", "subscription.auto_pause", "subscription", subID, row.Name, "blocked",
+				"存在未发布的人工草稿，已暂停自动发布")
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomePaused, ReasonCode: "MANUAL_DRAFT_PENDING", RiskFlags: []string{},
+				Detail: map[string]any{"summary": "存在未发布的人工草稿，已暂停自动发布"}, CreatedAt: now,
+			})
+			continue
+		}
+		preview, err := r.svc.CreatePreview(ctx, "unattended", subID)
+		if err != nil {
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomeFailed, ReasonCode: "PREVIEW_FAILED", RiskFlags: []string{},
+				Detail: map[string]any{"error": err.Error()}, CreatedAt: now,
+			})
+			continue
+		}
+		confirmed := make([]string, 0, len(preview.Risks))
+		for _, risk := range preview.Risks {
+			confirmed = append(confirmed, risk.ID)
+		}
+		resp, err := r.svc.PublishRelease(ctx, "unattended", subID, PublishRequest{
+			PreviewID:              preview.ID,
+			ExpectedInputDigest:    preview.InputDigest,
+			ExpectedArtifactDigest: preview.ArtifactDigest,
+			ConfirmedRiskIDs:       confirmed,
+			IdempotencyKey:         "auto:" + preview.ID,
+		})
+		if err != nil {
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomeFailed, ReasonCode: "PUBLISH_FAILED", RiskFlags: []string{},
+				Detail: map[string]any{"error": err.Error()}, CreatedAt: now,
+			})
+			continue
+		}
+		if resp.SkippedDuplicate {
+			decisions = append(decisions, unattended.Decision{
+				TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+				Outcome: unattended.OutcomeNoop, ReasonCode: "DUPLICATE", RiskFlags: []string{},
+				CreatedAt: now,
+			})
+			continue
+		}
+		detail := map[string]any{}
+		if resp.Release != nil {
+			detail["seq"] = resp.Release.Seq
+			detail["releaseId"] = resp.Release.ID
+		}
+		decisions = append(decisions, unattended.Decision{
+			TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
+			Outcome: unattended.OutcomePublished, ReasonCode: "SAFE_AUTO_PUBLISH", RiskFlags: []string{},
+			Detail: detail, CreatedAt: now,
+		})
+	}
+	return decisions, nil
+}
+
+// SourceRefreshRunner returns the unattended runner that refreshes URL sources.
+func (s *Service) SourceRefreshRunner() unattended.Runner {
+	return &sourceRefreshRunner{svc: s}
+}
+
+// AutoPublishRunner returns the unattended runner that safely publishes changes.
+func (s *Service) AutoPublishRunner() unattended.Runner {
+	return &autoPublishRunner{svc: s}
+}

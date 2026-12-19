@@ -1,0 +1,231 @@
+package unattended
+
+import (
+	"reflect"
+	"testing"
+)
+
+func riskCodes(a ChangeAssessment) []RiskCode {
+	codes := make([]RiskCode, 0, len(a.Risks))
+	for _, r := range a.Risks {
+		codes = append(codes, r.Code)
+	}
+	return codes
+}
+
+func hasRisk(a ChangeAssessment, code RiskCode) bool {
+	for _, r := range a.Risks {
+		if r.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+const baseModule = `#!name=Example
+#!arguments=policy:DIRECT,mode
+[Rule]
+DOMAIN,a.example.com,{{{policy}}}
+[MITM]
+hostname = %APPEND% a.example.com
+`
+
+func TestAssessChangeSafeRuleEdit(t *testing.T) {
+	next := `#!name=Example
+#!arguments=policy:REJECT,mode
+[Rule]
+DOMAIN,a.example.com,{{{policy}}}
+DOMAIN,b.example.com,DIRECT
+[MITM]
+hostname = %APPEND% a.example.com
+`
+	assessment := AssessChange(baseModule, next)
+	if assessment.Blocking {
+		t.Fatalf("expected safe rule/default edit to pass, got risks: %+v", assessment.Risks)
+	}
+	if len(assessment.Risks) != 0 {
+		t.Fatalf("risks = %+v, want none", assessment.Risks)
+	}
+}
+
+func TestAssessChangeNewScriptAndCron(t *testing.T) {
+	next := baseModule + `[Script]
+lazy = type=http-request, pattern=^https://a\.example\.com/, script-path=https://example.com/a.js
+daily = type=cron, cronexp=0 8 * * *, script-path=https://example.com/daily.js
+`
+	assessment := AssessChange(baseModule, next)
+	if !assessment.Blocking {
+		t.Fatal("expected blocking assessment")
+	}
+	if !hasRisk(assessment, RiskNewScript) || !hasRisk(assessment, RiskNewCron) {
+		t.Fatalf("codes = %v, want NEW_SCRIPT and NEW_CRON", riskCodes(assessment))
+	}
+}
+
+func TestAssessChangeChangedScriptDefinition(t *testing.T) {
+	prev := baseModule + `[Script]
+lazy = type=http-request, script-path=https://example.com/a.js
+`
+	next := baseModule + `[Script]
+lazy = type=http-request, script-path=https://example.com/b.js
+`
+	assessment := AssessChange(prev, next)
+	if !hasRisk(assessment, RiskNewScript) {
+		t.Fatalf("codes = %v, want NEW_SCRIPT", riskCodes(assessment))
+	}
+	foundChanged := false
+	for _, r := range assessment.Risks {
+		if r.Code == RiskNewScript && reflect.DeepEqual(r.Details, []string{"changed:lazy"}) {
+			foundChanged = true
+		}
+	}
+	if !foundChanged {
+		t.Fatalf("expected changed:lazy detail, got %+v", assessment.Risks)
+	}
+}
+
+func TestAssessChangeMITMScope(t *testing.T) {
+	// Subset and identical host sets are safe.
+	assessment := AssessChange(baseModule, baseModule)
+	if assessment.Blocking {
+		t.Fatalf("identical module should be safe, got %+v", assessment.Risks)
+	}
+
+	expanded := baseModule + `hostname = %APPEND% b.example.com
+`
+	assessment = AssessChange(baseModule, expanded)
+	if !hasRisk(assessment, RiskExpandMITM) {
+		t.Fatalf("codes = %v, want EXPAND_MITM", riskCodes(assessment))
+	}
+
+	operatorChanged := `#!name=Example
+#!arguments=policy:DIRECT,mode
+[Rule]
+DOMAIN,a.example.com,{{{policy}}}
+[MITM]
+hostname = a.example.com
+`
+	assessment = AssessChange(baseModule, operatorChanged)
+	if !hasRisk(assessment, RiskExpandMITM) {
+		t.Fatalf("operator change codes = %v, want EXPAND_MITM", riskCodes(assessment))
+	}
+
+	shrink := `#!name=Example
+#!arguments=policy:DIRECT,mode
+[Rule]
+DOMAIN,a.example.com,{{{policy}}}
+`
+	if assessment := AssessChange(baseModule, shrink); assessment.Blocking {
+		t.Fatalf("removing hostname should not flag expansion, got %+v", assessment.Risks)
+	}
+}
+
+func TestAssessChangeDisableCertVerify(t *testing.T) {
+	next := baseModule + `skip-server-cert-verify = true
+`
+	assessment := AssessChange(baseModule, next)
+	if !hasRisk(assessment, RiskDisableCertVerify) {
+		t.Fatalf("codes = %v, want DISABLE_CERT_VERIFY", riskCodes(assessment))
+	}
+
+	prevDisabled := next
+	reevaluated := `#!name=Example
+#!arguments=policy:DIRECT,mode
+[Rule]
+DOMAIN,a.example.com,{{{policy}}}
+[MITM]
+hostname = %APPEND% a.example.com
+skip-server-cert-verify = false
+`
+	if assessment := AssessChange(prevDisabled, reevaluated); assessment.Blocking {
+		t.Fatalf("re-enabling cert verification should be safe, got %+v", assessment.Risks)
+	}
+}
+
+func TestAssessChangeArgumentMigration(t *testing.T) {
+	removed := `#!name=Example
+#!arguments=mode
+[Rule]
+DOMAIN,a.example.com,DIRECT
+[MITM]
+hostname = %APPEND% a.example.com
+`
+	if assessment := AssessChange(baseModule, removed); !hasRisk(assessment, RiskParamMigration) {
+		t.Fatalf("removed argument codes = %v, want PARAM_MIGRATION", riskCodes(assessment))
+	}
+
+	addedRequired := baseModule + `#!arguments=extra
+`
+	// A second #!arguments line adds a new required declaration in the parser.
+	if assessment := AssessChange(baseModule, addedRequired); !hasRisk(assessment, RiskParamMigration) {
+		t.Fatalf("new required argument codes = %v, want PARAM_MIGRATION", riskCodes(assessment))
+	}
+
+	addedWithDefault := `#!name=Example
+#!arguments=policy:DIRECT,mode,extra:value
+[Rule]
+DOMAIN,a.example.com,{{{policy}}}
+[MITM]
+hostname = %APPEND% a.example.com
+`
+	if assessment := AssessChange(baseModule, addedWithDefault); assessment.Blocking {
+		t.Fatalf("new argument with default should be safe, got %+v", assessment.Risks)
+	}
+
+	malformed := `#!name=Example
+#!arguments=policy:DIRECT,bad-name
+[Rule]
+DOMAIN,a.example.com,{{{policy}}}
+`
+	if assessment := AssessChange(baseModule, malformed); !hasRisk(assessment, RiskParamMigration) {
+		t.Fatalf("malformed argument codes = %v, want PARAM_MIGRATION", riskCodes(assessment))
+	}
+}
+
+func TestAssessChangeEmptyAndNormalization(t *testing.T) {
+	if assessment := AssessChange(baseModule, "#!name=Example\n"); !hasRisk(assessment, RiskEmptyModule) {
+		t.Fatalf("codes = %v, want EMPTY_MODULE", riskCodes(assessment))
+	}
+
+	bomCRLF := "\uFEFF" + `#!name=Example
+#!arguments=policy:DIRECT,mode
+[Rule]
+DOMAIN,a.example.com,{{{policy}}}
+[MITM]
+hostname = %APPEND% a.example.com
+`
+	bomCRLF = replaceAllLF(bomCRLF)
+	if assessment := AssessChange(baseModule, bomCRLF); assessment.Blocking {
+		t.Fatalf("BOM/CRLF differences should normalize away, got %+v", assessment.Risks)
+	}
+}
+
+func replaceAllLF(s string) string {
+	out := make([]rune, 0, len(s)+8)
+	for _, r := range s {
+		if r == '\n' {
+			out = append(out, '\r', '\n')
+		} else {
+			out = append(out, r)
+		}
+	}
+	return string(out)
+}
+
+func TestAssessChangeDeterministicOrder(t *testing.T) {
+	next := baseModule + `[Script]
+daily = type=cron, cronexp=0 8 * * *, script-path=https://example.com/daily.js
+[MITM]
+hostname = %APPEND% b.example.com
+skip-server-cert-verify = true
+`
+	a := AssessChange(baseModule, next)
+	b := AssessChange(baseModule, next)
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("assessment not deterministic:\n%+v\n%+v", a, b)
+	}
+	want := []RiskCode{RiskNewScript, RiskNewCron, RiskExpandMITM, RiskDisableCertVerify}
+	if !reflect.DeepEqual(riskCodes(a), want) {
+		t.Fatalf("codes = %v, want %v", riskCodes(a), want)
+	}
+}

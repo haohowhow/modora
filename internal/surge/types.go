@@ -16,29 +16,72 @@ const (
 
 // Diagnostic captures a structured, source-located compiler finding.
 type Diagnostic struct {
-	Code       string   `json:"code"`
-	Severity   Severity `json:"severity"`
-	InstanceID string   `json:"instance_id,omitempty"`
-	Section    string   `json:"section,omitempty"`
-	Line       int      `json:"line,omitempty"`
-	Message    string   `json:"message"`
-	Related    []string `json:"related,omitempty"`
-	Suggestion string   `json:"suggestion,omitempty"`
+	Code          string   `json:"code"`
+	Severity      Severity `json:"severity"`
+	InstanceID    string   `json:"instance_id,omitempty"`
+	InstanceAlias string   `json:"instance_alias,omitempty"`
+	Section       string   `json:"section,omitempty"`
+	Line          int      `json:"line,omitempty"`
+	Message       string   `json:"message"`
+	Related       []string `json:"related,omitempty"`
+	Suggestion    string   `json:"suggestion,omitempty"`
 }
 
-// ArgumentDef describes a single #!arguments declaration.
+// ArgumentDef describes a single #!arguments declaration and its references.
 type ArgumentDef struct {
-	Name       string  `json:"name"`
-	DefaultVal *string `json:"default_value,omitempty"`
+	Name               string  `json:"name"`
+	DefaultValue       *string `json:"defaultValue,omitempty"`
+	HasDefault         bool    `json:"hasDefault"`
+	ReferencedLines    []int   `json:"referencedLines"`
+	Required           bool    `json:"required"`
+	SuggestedSensitive bool    `json:"suggestedSensitive,omitempty"`
+}
+
+// InvalidArgumentDecl records a malformed #!arguments entry.
+type InvalidArgumentDecl struct {
+	Raw  string `json:"raw"`
+	Line int    `json:"line"`
+}
+
+// PlaceholderRef records a {{{name}}} reference in the module source.
+type PlaceholderRef struct {
+	Name    string `json:"name"`
+	Line    int    `json:"line"`
+	Section string `json:"section,omitempty"`
+}
+
+// ParsedModule is the deterministic structural view of a module source.
+type ParsedModule struct {
+	NormalizedRaw        string
+	UpstreamName         string
+	UpstreamDesc         string
+	ArgumentsDesc        string
+	System               string
+	Requirement          string
+	ArgumentDefs         []ArgumentDef
+	InvalidArgumentDecls []InvalidArgumentDecl
+	Placeholders         []PlaceholderRef
+	SectionsPresent      []string
+}
+
+// Risk is a non-diagnostic risk surfaced during compilation (for preview confirmation).
+type Risk struct {
+	Code          string `json:"code"`
+	InstanceID    string `json:"instance_id,omitempty"`
+	InstanceAlias string `json:"instance_alias,omitempty"`
+	ArgName       string `json:"arg_name,omitempty"`
+	Message       string `json:"message"`
+	Detail        string `json:"detail"`
 }
 
 // ModuleInput is an immutable snapshot of a single module instance passed into Compile.
 type ModuleInput struct {
-	InstanceID string
-	Alias      string
-	Enabled    bool
-	Raw        []byte
-	Arguments  map[string]string
+	InstanceID    string
+	Alias         string
+	Enabled       bool
+	Raw           []byte
+	Arguments     map[string]string
+	SensitiveArgs []string
 }
 
 // CompileRequest pins every input required for deterministic module compilation.
@@ -55,6 +98,7 @@ type CompileResult struct {
 	Output      []byte       `json:"-"`
 	SHA256      string       `json:"sha256"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
+	Risks       []Risk       `json:"risks,omitempty"`
 }
 
 // HasBlockingErrors reports whether any diagnostic has error severity.

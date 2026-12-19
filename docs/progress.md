@@ -35,7 +35,63 @@
 - **Unverified / Remaining Backend Work**:
   - Backend M1 (`internal/surge` Go compiler), M2 (persistent sources/fetcher), M3 (auth, REST endpoints, release & `/sub` delivery), and M4 real-API integration remain to be implemented.
 
-## Next Milestone: M1 — Offline Surge Compiler
+## Unattended Mode — Initial Backend Implementation
 
-- Implement parser, `#!arguments` substitution, section merger, diagnostics, and deterministic serializer in `internal/surge`.
-- Pass Section 5.3 golden byte-for-byte test (`testdata/golden/daily.sgmodule`) plus the three regression tests and `FuzzParse`.
+- **Scope**: Persisted unattended-mode switch, scheduled/manual cycle bookkeeping, per-target decision/audit persistence, pure risk assessment for auto-publish gating, and HTTP API. Actual source refresh and safe auto-publish runners remain to be wired once M1–M3 land.
+- **Migration (`migrations/0002_unattended.sql`)**: Added singleton `unattended_mode`, `unattended_runs`, and `unattended_decisions` tables with indexes.
+- **Config**: Added `MODORA_UNATTENDED` (default `false`; seeds the mode row on first startup) and documented it in `.env.example`.
+- **Packages**:
+  - `internal/unattended/types.go`: mode, run, decision, status, and risk types.
+  - `internal/unattended/policy.go`: deterministic, I/O-free change risk assessment (`NEW_SCRIPT`, `NEW_CRON`, `EXPAND_MITM`, `DISABLE_CERT_VERIFY`, `PARAM_MIGRATION`, `EMPTY_MODULE`) with BOM/CRLF normalization.
+  - `internal/unattended/repo.go`: SQLite persistence with stale-running-run reconciliation and audit-event writes.
+  - `internal/unattended/service.go`: mode toggle, concurrency guard, panic-safe runner orchestration, and run finalization.
+  - `internal/jobs/scheduler.go`: periodic non-overlapping tick scheduler, error callback, and bounded-concurrency `RunConcurrent` helper.
+  - `internal/httpapi/server.go`: `GET/PUT /api/v1/unattended`, `GET/POST /api/v1/unattended/runs`, `GET /api/v1/unattended/runs/{id}` with strict JSON validation and stable error codes.
+  - `cmd/modora/main.go`: initializes mode state, reconciles interrupted runs on startup, runs the scheduler with graceful shutdown, and wires the service into HTTP.
+- **Tests**: Added unit/integration tests for policy risks, repository persistence, service lifecycle/concurrency/panic handling, scheduler behavior, config validation, and unattended HTTP workflow. `go test ./...` and `go vet ./...` pass.
+- **Unverified / Deferred**:
+  - `go test -race ./...` could not run locally because cgo/C compiler is unavailable (CI runs it).
+  - No concrete source-refresh or auto-publish runner is registered yet; those depend on M1 compiler, M2 fetcher/persistence, and M3 release service. Unattended cycles currently record a completed run with zero decisions.
+  - Endpoints are unauthenticated until M3 auth/session and scoped API tokens are implemented; actor is recorded as `local`/`unattended`.
+  - Frontend has not been wired to these endpoints.
+
+## Backend Prototype — M1/M2/M3 + Unattended Runners (Implemented)
+
+- **Compiler (`internal/surge`)**:
+  - Implemented deterministic parser/compiler for metadata (`#!name`, `#!desc`, `#!arguments*`, `#!system`, `#!requirement`), single-pass `{{{arg}}}` rendering, precedence (argument map/overrides > instance custom > default), BOM/CRLF normalization, and supported sections (`General`, `Rule`, `URL Rewrite`, `Header Rewrite`, `Body Rewrite`, `Map Local`, `Host`, `Script`, `MITM`) with diagnostics for undeclared/missing args, invalid values/declarations, forbidden sections/fields, conflicts, and unknown policies.
+  - Passes the Section 5.3 golden fixture byte-for-byte plus swap-order, remove-module, undeclared-placeholder, metadata, merge-conflict, and forbidden-section regression tests.
+- **Crypto & Fetch**:
+  - Added `internal/secret` AES-256-GCM box with key-file loading and ephemeral dev key fallback.
+  - Implemented `internal/fetch` HTTPS fetcher with SSRF defenses (HTTPS-only, port 443, public-IP resolution validation, IP-pinned dialing, redirect limit, conditional ETag/Last-Modified requests, HTML/content-type rejection, 2 MiB decompressed limit, UTF-8 validation).
+- **Persistence (`migrations/0003_core.sql`)**:
+  - Added `admin_users`, `admin_sessions`, `settings`, `idempotency_keys`; extended `sources` (label/candidate), `instances` (sensitive args), `subscriptions` (last upstream/publish/download timestamps), `previews` (change summary/risks/blocked/unchanged flags), `audit_events` (target label), and `tokens` (name).
+  - All sensitive source URLs, raw source versions, argument values, member overrides, preview artifacts, release artifacts, and input snapshots are encrypted at rest.
+- **Auth (`internal/auth`)**:
+  - Implemented bcrypt admin initialization (`modora admin init`), login/logout sessions (HttpOnly cookie, SHA-256 token hashes), scoped API tokens (`read`, `write_draft`, `publish`, `rollback`) with masking, expiry, revocation, and last-used tracking.
+  - `httpapi` enforces session or Bearer token authentication on `/api/v1/*` (meta/sessions public), checks API token scopes, and rejects cross-origin unsafe cookie requests. Cookie CSRF tokens are not yet implemented (same-site cookie + Origin check only).
+- **Release Service (`internal/release`)**:
+  - Module/source persistence: text/file/URL import, batch URL import with per-line results, duplicate instance, update alias/enabled, archive guard (409 with subscription details), argument views/patch, upstream candidate checking/accept/dismiss, and audit recording.
+  - Subscription persistence: create/update/list/get, token rotation, member ordering with `If-Match` draft revision checks, preview compilation with diagnostics/diff/risks/change summary, idempotent atomic release publish with preview freshness/expiry/risk confirmation/duplicate skip, release list/pin, rollback pausing auto-publish, and `/sub/{token}/{slug}.sgmodule` download with auth-before-ETag, 304, strong ETag, and private cache headers.
+  - Unattended runners wired: `source-refresh` checks URL sources, auto-promotes risk-free candidates and leaves risky candidates for review; `auto-publish` compiles `safe` subscriptions, pauses auto-publish on detected risks, and publishes safe changes with audit/decisions.
+- **HTTP API (`internal/httpapi`)**:
+  - Implemented all endpoints used by `web/src/api/httpService.ts` with camelCase JSON DTOs matching frontend domain types, strict JSON decoding, structured errors/details, request IDs, and scoped bearer auth.
+  - Updated `docs/openapi.yaml` for sessions, modules, subscriptions, previews, releases, rollback, policies, tokens, audit events, downloads, and unattended endpoints.
+- **Tests**: Added/updated tests across secret, fetch, auth, release (end-to-end preview/publish/download/rollback, stale/blocked/archive guard, URL candidate flow, unattended runners), compiler, scheduler, config, and HTTP API workflows. `gofmt`, `go vet ./...`, and `go test ./...` pass locally.
+
+- **Backend Refinements (`migrations/0004_backend_refinements.sql`)**:
+  - Added `subscriptions.manual_draft` tracking: manual argument/member/module edits and user-accepted candidates mark the draft as manual; `auto-publish` pauses the subscription with `MANUAL_DRAFT_PENDING` instead of publishing user drafts; publish/duplicate-skip clears the marker.
+  - Added source retry backoff state (`consecutive_failures`, `next_check_at`, `last_error`): transient failures back off exponentially (5m/10m/20m then normal interval), source refresh skips sources until due, and successful checks reset the state.
+  - Enforced member override validation (declared argument names only, reject newline/NUL values) and release retention pruning (`RetainReleases`, preserving active, pinned, and rollback-referenced releases).
+  - Added regression tests for overrides, retention, source backoff, manual-draft auto-pause, and `FuzzParse`.
+
+### Unverified / Deferred
+- `go test -race ./...` not run locally (no cgo/C compiler); CI runs it.
+- Real iPhone Surge device acceptance, live remote upstream checks, TLS/DNS edge cases, production reverse-proxy/TLS deployment, and backup/restore drill remain unverified.
+- Admin password input in `admin init` falls back to plain stdin when `MODORA_ADMIN_PASSWORD` is not set (no hidden/no-echo terminal support yet); bcrypt hashing and session/API token auth are implemented.
+- CSRF token header is not yet required; same-site cookies + Origin rejection are used as an interim protection.
+- MCP tools, notifications, and script version locking remain M6.
+- Frontend has not yet been switched to `VITE_API_MODE=http` and manually smoke-tested against this backend; device acceptance is next.
+
+## Next Milestone: M4/M5 Integration
+
+- Wire the Vue console to the HTTP API in a browser session (`VITE_API_MODE=http`), verify mobile flows, then run M5 container/image/iPhone acceptance checks and backup/restore verification.
