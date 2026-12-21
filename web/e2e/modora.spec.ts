@@ -47,6 +47,7 @@ async function waitForReady(baseUrl: string, timeoutMs = 15_000): Promise<void> 
 test.describe('Modora full-stack E2E (real bin/modora + embedded web UI)', () => {
   let tmpDir = ''
   let baseUrl = ''
+  let publicUrl = ''
   let serverProc: ChildProcess | null = null
   let serverLog = ''
 
@@ -60,13 +61,16 @@ test.describe('Modora full-stack E2E (real bin/modora + embedded web UI)', () =>
     const dbPath = path.join(tmpDir, 'modora.db')
     const port = await findFreePort()
     baseUrl = `http://127.0.0.1:${port}`
+    publicUrl = 'https://modora.e2e.test'
 
     const env = {
       ...process.env,
       MODORA_LISTEN: `127.0.0.1:${port}`,
       MODORA_DB: dbPath,
       MODORA_KEY_FILE: keyFile,
-      MODORA_PUBLIC_URL: baseUrl,
+      // The browser talks to the local HTTP listener, while the configured
+      // public origin must still model the HTTPS URL used in production.
+      MODORA_PUBLIC_URL: publicUrl,
       MODORA_ADMIN_PASSWORD: adminPassword,
       MODORA_CHECK_INTERVAL: '6h',
       MODORA_UNATTENDED: '0',
@@ -161,6 +165,7 @@ test.describe('Modora full-stack E2E (real bin/modora + embedded web UI)', () =>
     await page.getByRole('button', { name: '创建并获取链接' }).click()
     await expect(page.getByText('请立即复制保存')).toBeVisible()
     const subUrlText = (await page.locator('.n-modal .mono').last().innerText()).trim()
+    const subFetchUrl = (url: string) => url.replace(publicUrl, baseUrl)
     expect(subUrlText).toContain('/sub/')
     expect(subUrlText).toContain('/daily.sgmodule')
     await page.getByRole('button', { name: '我已保存，关闭' }).click()
@@ -189,13 +194,13 @@ test.describe('Modora full-stack E2E (real bin/modora + embedded web UI)', () =>
     await expect(page.getByText('已发布第 1 版').first()).toBeVisible()
 
     // Direct /sub download without session cookies returns exact golden fixture + ETag + 304.
-    const dl1 = await fetch(subUrlText)
+    const dl1 = await fetch(subFetchUrl(subUrlText))
     expect(dl1.status).toBe(200)
     expect(await dl1.text()).toBe(goldenDaily)
     const etag = dl1.headers.get('etag')
     expect(etag).toBeTruthy()
     expect(dl1.headers.get('cache-control')).toContain('private')
-    const dl304 = await fetch(subUrlText, { headers: { 'If-None-Match': etag! } })
+    const dl304 = await fetch(subFetchUrl(subUrlText), { headers: { 'If-None-Match': etag! } })
     expect(dl304.status).toBe(304)
 
     // Token must NOT leak in server logs.
@@ -261,13 +266,13 @@ test.describe('Modora full-stack E2E (real bin/modora + embedded web UI)', () =>
     await page.getByRole('button', { name: '发布到线上' }).click()
     await expect(page.getByText('已发布第 2 版').first()).toBeVisible()
 
-    const dl2 = await fetch(subUrlText)
+    const dl2 = await fetch(subFetchUrl(subUrlText))
     expect(await dl2.text()).not.toContain('a.example.com')
 
     await page.locator('tbody tr', { hasText: '第 1 版' }).getByRole('button', { name: '恢复到此版本' }).click()
     await page.getByRole('button', { name: '确认恢复到此版本' }).click()
     await expect(page.getByText('已恢复到第 1 版').first()).toBeVisible()
-    const dl3 = await fetch(subUrlText)
+    const dl3 = await fetch(subFetchUrl(subUrlText))
     expect(await dl3.text()).toBe(goldenDaily)
 
     // System View: unattended toggle + manual run + notifications + API token + HTTP MCP call + live /readyz.
