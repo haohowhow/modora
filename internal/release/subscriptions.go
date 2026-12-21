@@ -17,7 +17,7 @@ import (
 	"modora.local/server/internal/surge"
 )
 
-var slugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,40}$`)
+var slugRE = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
 
 type subscriptionRow struct {
 	ID                  string
@@ -1657,6 +1657,9 @@ WHERE t.token_hash = ? AND t.kind = 'subscription'`, auth.HashToken(rawToken)).S
 	now := formatTime(s.now())
 	if etagMatches(ifNoneMatch, etag) {
 		_, _ = s.db.ExecContext(ctx, `UPDATE tokens SET last_used_at = ? WHERE id = ?`, now, tokenID)
+		if _, err := s.db.ExecContext(ctx, `UPDATE subscriptions SET last_downloaded_at = ? WHERE id = ?`, now, subscriptionID); err != nil {
+			return DownloadResult{}, internalError(err)
+		}
 		return DownloadResult{NotModified: true, ETag: etag, SHA256: release.SHA256}, nil
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE tokens SET last_used_at = ? WHERE id = ?`, now, tokenID); err != nil {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -75,6 +76,12 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("invalid MODORA_UNATTENDED %q: must be a boolean", raw)
 		}
 		cfg.UnattendedEnabled = enabled
+	}
+	if cfg.PublicURL != "" {
+		u, err := url.Parse(cfg.PublicURL)
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return Config{}, fmt.Errorf("invalid MODORA_PUBLIC_URL %q: must be an HTTPS origin without credentials, query, or fragment", cfg.PublicURL)
+		}
 	}
 
 	return cfg, nil

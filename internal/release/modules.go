@@ -19,6 +19,7 @@ import (
 )
 
 const sensitiveMask = "••••••••"
+const maxLocalModuleBytes = 2 * 1024 * 1024
 
 func maskSensitiveModule(mod ModuleInstance) ModuleInstance {
 	if len(mod.SensitiveArgs) == 0 || len(mod.CustomValues) == 0 {
@@ -425,6 +426,9 @@ func suggestedSensitiveArgs(parsed surge.ParsedModule) []string {
 func parseModuleContent(raw string) (string, surge.ParsedModule, error) {
 	if !utf8.ValidString(raw) {
 		return "", surge.ParsedModule{}, badRequest("INVALID_ENCODING", "模块内容不是有效的 UTF-8 文本")
+	}
+	if len(raw) > maxLocalModuleBytes {
+		return "", surge.ParsedModule{}, unprocessable("RESPONSE_TOO_LARGE", "模块内容超过 2 MiB 上限")
 	}
 	normalized := surge.Normalize(raw)
 	if strings.TrimSpace(normalized) == "" {

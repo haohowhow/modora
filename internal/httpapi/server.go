@@ -263,6 +263,7 @@ func writeServiceError(c *gin.Context, err error) {
 }
 
 func decodeStrictJSON(c *gin.Context, dst any) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8*1024*1024)
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dst); err != nil {
@@ -416,6 +417,9 @@ func requiredScope(method, path string) string {
 		switch parts[5] {
 		case "releases":
 			if len(parts) == 6 {
+				return string(auth.ScopePublish)
+			}
+			if len(parts) >= 8 && parts[7] == "pin" {
 				return string(auth.ScopePublish)
 			}
 		case "rollback":
