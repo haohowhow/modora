@@ -149,7 +149,9 @@ export MODORA_PUBLIC_URL="https://modora.example.com"
 | 变量 | 适用命令 | 说明 |
 |---|---|---|
 | `MODORA_ADMIN_PASSWORD` | `modora admin init` | 非交互式指定管理员密码（至少 8 位）；未设置时交互式无回显输入 |
-| `MODORA_API_TOKEN` | `modora mcp` | Stdio MCP 模式使用的作用域 API 令牌（`mod_tok_...`） |
+| `MODORA_URL` | 命令行控制（HTTP 模式） | 目标 Modora 服务地址（默认回退为 `http://$MODORA_LISTEN`） |
+| `MODORA_API_TOKEN` | `modora mcp` / 命令行控制 | 作用域 API 令牌（`mod_tok_...`），HTTP 与 `--direct` 模式均严格校验权限 |
+| `MODORA_CLI_TIMEOUT` | 命令行控制（HTTP 模式） | HTTP 请求超时时长（默认 `30s`） |
 
 ## CLI 命令速查
 
@@ -162,6 +164,12 @@ export MODORA_PUBLIC_URL="https://modora.example.com"
 | `modora restore <backup-path> [--decrypt] [--force]` | 校验完整性与主密钥金丝雀后原子恢复备份 |
 | `modora verify` | 输出 JSON 格式的数据库完整性、迁移版本、主密钥校验与记录统计报告 |
 | `modora mcp` | 启动 Stdio 传输的 JSON-RPC 2.0 MCP Server（需设置 `MODORA_API_TOKEN`） |
+| `modora status` / `health` / `meta` | 检查后端健康、就绪状态与构建/迁移元数据（支持 HTTP 与 `--direct` 双模式） |
+| `modora module ...` | 模块导入、查询、更新、归档、查更新与参数管理（JSON 输出，详阅 [`docs/cli.md`](docs/cli.md)） |
+| `modora sub ...` | 订阅、成员、本地覆写、脚本锁定、预览、发布、回滚与下载控制 |
+| `modora policy` / `token` / `notify` / `unattended` / `audit` | 策略表、API 令牌、通知、无人值守与审计日志命令行控制 |
+| `modora api [METHOD] <PATH>` | HTTP 模式下直接调用任意 REST API 端点 |
+| `modora schema [resource]` | 输出机器可读的完整 CLI 命令 JSON 规范（方便 AI Agent 自发现） |
 | `modora version` | 打印编译时注入的版本号、Git 提交号与构建时间 |
 
 ## 文档导航
@@ -169,6 +177,7 @@ export MODORA_PUBLIC_URL="https://modora.example.com"
 | 文档 | 适用对象与内容 |
 |---|---|
 | [`docs/user-guide.md`](docs/user-guide.md) | 最终用户：Web 控制台完整操作指南、Surge 客户端接入、无人值守、通知与 FAQ |
+| [`docs/cli.md`](docs/cli.md) | AI Agent 与命令行运维：双模式（HTTP / `--direct`）命令行控制、JSON 输出、退出码与完整命令参考 |
 | [`docs/compiler-reference.md`](docs/compiler-reference.md) | 模块作者与排障：编译器处理管线、配置段合并规则、参数语义、`#!requirement` 与全部诊断/风险码 |
 | [`docs/api-and-mcp.md`](docs/api-and-mcp.md) | 开发者与 AI Agent：REST API 鉴权、端点速查、curl 示例、MCP HTTP/Stdio 接入与 9 个工具说明 |
 | [`deploy/README.md`](deploy/README.md) | 运维人员：Docker Compose / systemd 部署、Caddy & Nginx 反向代理、加密备份恢复与升级回退 |

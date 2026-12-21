@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"modora.local/server/internal/auth"
+	"modora.local/server/internal/cli"
 	"modora.local/server/internal/config"
 	"modora.local/server/internal/fetch"
 	"modora.local/server/internal/httpapi"
@@ -78,8 +79,10 @@ func main() {
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "usage: modora [serve|migrate|admin init|backup|restore|verify|mcp|version]\n")
-		os.Exit(2)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := cli.Run(ctx, os.Args[1:])
+		stop()
+		os.Exit(code)
 	}
 }
 
