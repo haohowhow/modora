@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -220,15 +221,19 @@ func (s *Server) HandleRequest(ctx context.Context, raw []byte, actor string, sc
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return encodeRPCError(json.RawMessage("null"), -32700, "parse error: "+err.Error()), false
 	}
-	if req.JSONRPC == "" {
-		req.JSONRPC = "2.0"
+	if (req.JSONRPC != "" && req.JSONRPC != "2.0") || strings.TrimSpace(req.Method) == "" {
+		return encodeRPCError(req.ID, -32600, "invalid request: expected jsonrpc 2.0 and non-empty method"), false
 	}
-	isNotification := len(req.ID) == 0 || string(req.ID) == "null"
+	// Per JSON-RPC 2.0, a notification omits the "id" member (id: null is a valid request).
+	isNotification := len(req.ID) == 0
 
 	switch req.Method {
 	case "notifications/initialized":
 		return nil, true
 	case "initialize":
+		if isNotification {
+			return nil, true
+		}
 		result := map[string]any{
 			"protocolVersion": protocolVersion,
 			"capabilities": map[string]any{
@@ -241,8 +246,14 @@ func (s *Server) HandleRequest(ctx context.Context, raw []byte, actor string, sc
 		}
 		return encodeRPCResult(req.ID, result), false
 	case "ping":
+		if isNotification {
+			return nil, true
+		}
 		return encodeRPCResult(req.ID, map[string]any{}), false
 	case "tools/list":
+		if isNotification {
+			return nil, true
+		}
 		return encodeRPCResult(req.ID, map[string]any{"tools": toolSpecs}), false
 	case "tools/call":
 		if isNotification {
@@ -448,10 +459,11 @@ func (s *Server) callTool(ctx context.Context, params toolCallParams, actor stri
 	}
 
 	if err != nil {
-		if relErr, ok := err.(*release.Error); ok {
+		var relErr *release.Error
+		if errors.As(err, &relErr) {
 			return toolErr(fmt.Sprintf("%s: %s", relErr.Code, relErr.Message))
 		}
-		return toolErr(err.Error())
+		return toolErr("INTERNAL_ERROR: internal server error")
 	}
 	encoded, _ := json.MarshalIndent(payload, "", "  ")
 	return toolCallResult{
@@ -493,6 +505,14 @@ func encodeRPCError(id json.RawMessage, code int, message string) []byte {
 // ServeStdio serves line-delimited JSON-RPC 2.0 MCP requests over in/out.
 // Only JSON-RPC responses are written to out; callers must direct all logs to stderr.
 func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer, actor string, scopes []string) error {
+	return s.ServeStdioWithValidator(ctx, in, out, func(context.Context) (string, []string, bool, error) {
+		return actor, scopes, true, nil
+	})
+}
+
+// ServeStdioWithValidator serves line-delimited JSON-RPC 2.0 MCP requests over in/out,
+// invoking validate before every request so revoked or expired tokens stop immediately.
+func (s *Server) ServeStdioWithValidator(ctx context.Context, in io.Reader, out io.Writer, validate func(context.Context) (actor string, scopes []string, ok bool, err error)) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
@@ -505,6 +525,26 @@ func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer, ac
 		if line == "" {
 			continue
 		}
+		actor, scopes := "", []string(nil)
+		if validate != nil {
+			var ok bool
+			var err error
+			actor, scopes, ok, err = validate(ctx)
+			if err != nil {
+				resp := encodeRPCError(extractID(line), -32603, "failed to verify API token")
+				if _, wErr := out.Write(append(resp, '\n')); wErr != nil {
+					return wErr
+				}
+				continue
+			}
+			if !ok {
+				resp := encodeRPCError(extractID(line), -32001, "API token is invalid, expired, or revoked")
+				if _, wErr := out.Write(append(resp, '\n')); wErr != nil {
+					return wErr
+				}
+				continue
+			}
+		}
 		resp, isNotif := s.HandleRequest(ctx, []byte(line), actor, scopes)
 		if isNotif || len(resp) == 0 {
 			continue
@@ -514,4 +554,14 @@ func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer, ac
 		}
 	}
 	return scanner.Err()
+}
+
+func extractID(line string) json.RawMessage {
+	var probe struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal([]byte(line), &probe) == nil && len(probe.ID) > 0 {
+		return probe.ID
+	}
+	return json.RawMessage("null")
 }

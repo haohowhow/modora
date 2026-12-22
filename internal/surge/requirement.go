@@ -199,6 +199,16 @@ func combineReqValues(a, b reqValue, isAnd bool) reqValue {
 	if a.unsupported || b.unsupported {
 		return reqValue{unsupported: true}
 	}
+	// Kleene 3-valued logic: known-true short-circuits OR, known-false short-circuits AND.
+	if !isAnd {
+		if (a.unmetReason == "" && a.matched) || (b.unmetReason == "" && b.matched) {
+			return reqValue{matched: true}
+		}
+	} else {
+		if (a.unmetReason == "" && !a.matched) || (b.unmetReason == "" && !b.matched) {
+			return reqValue{matched: false}
+		}
+	}
 	if a.unmetReason != "" {
 		return reqValue{unmetReason: a.unmetReason}
 	}

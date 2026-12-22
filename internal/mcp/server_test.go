@@ -214,6 +214,60 @@ func TestMCPAgentWorkflowAndScopeEnforcement(t *testing.T) {
 	}
 }
 
+func TestMCPValidationNullIDAndMidSessionRevocation(t *testing.T) {
+	srv, _ := setupMCPTest(t)
+	ctx := context.Background()
+
+	// Invalid jsonrpc version or empty method returns -32600.
+	for _, raw := range []string{
+		`{"jsonrpc":"1.0","id":1,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":2,"method":""}`,
+	} {
+		respBytes, isNotif := srv.HandleRequest(ctx, []byte(raw), "agent", []string{"read"})
+		if isNotif {
+			t.Fatalf("expected error response, got notification for %s", raw)
+		}
+		var resp rpcResponse
+		if err := json.Unmarshal(respBytes, &resp); err != nil {
+			t.Fatalf("decode error resp: %v", err)
+		}
+		if resp.Error == nil || resp.Error.Code != -32600 {
+			t.Fatalf("raw=%s resp=%+v, want -32600", raw, resp)
+		}
+	}
+
+	// Explicit "id": null MUST receive a response; omitted id is a silent notification.
+	respNull, isNotif := srv.HandleRequest(ctx, []byte(`{"jsonrpc":"2.0","id":null,"method":"ping"}`), "agent", []string{"read"})
+	if isNotif || len(respNull) == 0 {
+		t.Fatalf("expected response for id:null, got isNotif=%v body=%s", isNotif, respNull)
+	}
+	if respOmit, omitNotif := srv.HandleRequest(ctx, []byte(`{"jsonrpc":"2.0","method":"ping"}`), "agent", []string{"read"}); !omitNotif || len(respOmit) != 0 {
+		t.Fatalf("expected silent notification for omitted id, got isNotif=%v body=%s", omitNotif, respOmit)
+	}
+
+	// ServeStdioWithValidator rejects revoked token mid-session.
+	calls := 0
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"ping"}`,
+	}, "\n") + "\n"
+	var out bytes.Buffer
+	err := srv.ServeStdioWithValidator(ctx, strings.NewReader(input), &out, func(_ context.Context) (string, []string, bool, error) {
+		calls++
+		if calls == 2 {
+			return "", nil, false, nil
+		}
+		return "agent", []string{"read"}, true, nil
+	})
+	if err != nil {
+		t.Fatalf("unexpected io error on mid-session revoke: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], "-32001") {
+		t.Fatalf("expected -32001 error response on mid-session revoke, got:\n%s", out.String())
+	}
+}
+
 func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b

@@ -188,7 +188,10 @@ func (s *Service) RunOnce(ctx context.Context, trigger Trigger) (Run, error) {
 			})
 		}
 		if len(produced) > 0 {
-			if err := s.repo.InsertDecisions(ctx, produced); err != nil {
+			persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+			err := s.repo.InsertDecisions(persistCtx, produced)
+			cancelPersist()
+			if err != nil {
 				s.abortRun(ctx, run, runnerErrors, err)
 				return run, err
 			}

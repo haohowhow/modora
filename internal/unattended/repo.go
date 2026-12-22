@@ -394,8 +394,11 @@ func (r *Repository) RecordAudit(ctx context.Context, actor, action, targetType,
 		return fmt.Errorf("encode audit detail: %w", err)
 	}
 	targetLabel := targetID
-	if targetType == "unattended" {
+	switch targetType {
+	case "unattended", "unattended_mode":
 		targetLabel = "无人值守模式"
+	case "unattended_run":
+		targetLabel = "无人值守巡检"
 	}
 	_, err = r.db.ExecContext(ctx, `
 INSERT INTO audit_events (id, actor, action, target_type, target_id, target_label, outcome, request_id, detail_json, created_at)

@@ -38,5 +38,6 @@ COPY --from=go-builder /out/modora /usr/local/bin/modora
 USER 10001:10001
 WORKDIR /data
 EXPOSE 8765
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["modora", "health", "--url", "http://127.0.0.1:8765"]
 ENTRYPOINT ["modora"]
 CMD ["serve"]

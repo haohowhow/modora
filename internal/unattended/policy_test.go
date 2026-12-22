@@ -229,3 +229,34 @@ skip-server-cert-verify = true
 		t.Fatalf("codes = %v, want %v", riskCodes(a), want)
 	}
 }
+
+func TestAssessChangePolicyEdgeCases(t *testing.T) {
+	// // comments must be ignored, case-insensitive #!Arguments parsed, type="cron" recognized,
+	// and skip-server-cert-verify uses OR semantics across [General] and [MITM].
+	prev := "#!name=Base\n#!Arguments = policy:DIRECT\n[General]\nskip-server-cert-verify = true\n"
+	next := "#!name=Base\n#!Arguments = policy:DIRECT\n[General]\nskip-server-cert-verify = true\n[MITM]\nskip-server-cert-verify = false\n[Script]\n// commented = type=cron, script-path=https://example.com/ignored.js\nreal = type=\"cron\", script-path=https://example.com/real.js\n"
+	assessment := AssessChange(prev, next)
+	codes := riskCodes(assessment)
+	if !hasRisk(assessment, RiskNewScript) || !hasRisk(assessment, RiskNewCron) {
+		t.Fatalf("expected NEW_SCRIPT and NEW_CRON for quoted type=\"cron\", got %v", codes)
+	}
+	for _, r := range assessment.Risks {
+		if r.Code == RiskNewScript || r.Code == RiskNewCron {
+			for _, d := range r.Details {
+				if d == "// commented" {
+					t.Fatalf("commented script line was not ignored: %+v", r)
+				}
+			}
+		}
+	}
+	// Turning off in [MITM] while [General] still has true must still count as skipCertVerify=true (no false change).
+	onlyMITMOff := "#!name=Base\n#!Arguments = policy:DIRECT\n[General]\nskip-server-cert-verify = true\n[MITM]\nskip-server-cert-verify = false\n"
+	if hasRisk(AssessChange(onlyMITMOff, prev), RiskDisableCertVerify) {
+		t.Fatalf("expected OR semantics across [General] and [MITM] to avoid spurious DISABLE_CERT_VERIFY")
+	}
+	// Turning on in [General] triggers DISABLE_CERT_VERIFY even if [MITM] is false.
+	cleanPrev := "#!name=Base\n[General]\nskip-server-cert-verify = false\n"
+	if !hasRisk(AssessChange(cleanPrev, onlyMITMOff), RiskDisableCertVerify) {
+		t.Fatalf("expected DISABLE_CERT_VERIFY when [General] enables skip-server-cert-verify and [MITM] disables it")
+	}
+}

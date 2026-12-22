@@ -162,4 +162,31 @@ describe('previewCompiler', () => {
     expect(preview.diagnostics.some((d) => d.code === 'DUPLICATE_SCRIPT')).toBe(true)
     expect(preview.diagnostics.some((d) => d.code === 'FORBIDDEN_SECTION')).toBe(true)
   })
+
+  it('parses quoted/braced arguments, preserves multi-quoted defaults, and supports Panel and SSID Setting', () => {
+    const raw = [
+      '#!name=Ext',
+      '#!arguments=label:"a,b",pair:"a"\\,"b",pat:{1,3}',
+      '[Panel]',
+      'Status = script-name=panel, title="OK"',
+      '[SSID Setting]',
+      '"Home Wi-Fi" suspend=true',
+    ].join('\n')
+    const parsed = parseModuleSource(raw)
+    expect(parsed.invalidArgumentDecls).toHaveLength(0)
+    expect(parsed.argumentDefs.map((d) => [d.name, d.defaultValue])).toEqual([
+      ['label', 'a,b'],
+      ['pair', '"a"\\,"b"'],
+      ['pat', '{1,3}'],
+    ])
+    const mod = makeInstance('m_ext', 'Ext', raw)
+    const preview = compileSubscriptionPreview({
+      subscription: makeSub([{ instanceId: 'm_ext', position: 0 }]),
+      modulesById: new Map([['m_ext', mod]]),
+      policyAllowlist: ['DIRECT'],
+    })
+    expect(preview.blocked).toBe(false)
+    expect(preview.artifact).toContain('[Panel]')
+    expect(preview.artifact).toContain('[SSID Setting]')
+  })
 })

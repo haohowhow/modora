@@ -28,14 +28,28 @@ const lockingAll = ref(false)
 const busyUrl = ref<string | null>(null)
 const scripts = ref<SubscriptionScriptView[]>([])
 
+let scriptsSeq = 0
+let lastScriptSubId = ''
+
 async function loadScripts() {
+  const reqId = ++scriptsSeq
+  const subId = props.subscription.id
+  if (subId !== lastScriptSubId) {
+    scripts.value = []
+    lastScriptSubId = subId
+  }
   loading.value = true
   try {
-    scripts.value = await store.listSubscriptionScripts(props.subscription.id)
+    const res = await store.listSubscriptionScripts(subId)
+    if (reqId !== scriptsSeq || props.subscription.id !== subId) return
+    scripts.value = res
   } catch (err) {
+    if (reqId !== scriptsSeq || props.subscription.id !== subId) return
     message.error(err instanceof Error ? err.message : String(err))
   } finally {
-    loading.value = false
+    if (reqId === scriptsSeq) {
+      loading.value = false
+    }
   }
 }
 

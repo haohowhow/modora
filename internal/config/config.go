@@ -48,7 +48,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		Listen:         envOrDefault("MODORA_LISTEN", "127.0.0.1:8765"),
 		DBPath:         envOrDefault("MODORA_DB", "data/modora.db"),
-		PublicURL:      strings.TrimRight(os.Getenv("MODORA_PUBLIC_URL"), "/"),
+		PublicURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("MODORA_PUBLIC_URL")), "/"),
 		KeyFile:        strings.TrimSpace(os.Getenv("MODORA_KEY_FILE")),
 		CheckInterval:  6 * time.Hour,
 		RetainReleases: 30,
@@ -78,13 +78,33 @@ func Load() (Config, error) {
 		cfg.UnattendedEnabled = enabled
 	}
 	if cfg.PublicURL != "" {
-		u, err := url.Parse(cfg.PublicURL)
-		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return Config{}, fmt.Errorf("invalid MODORA_PUBLIC_URL %q: must be an HTTPS origin without credentials, query, or fragment", cfg.PublicURL)
+		if err := ValidatePublicURL(cfg.PublicURL); err != nil {
+			return Config{}, err
 		}
 	}
 
 	return cfg, nil
+}
+
+// ValidatePublicURL verifies that MODORA_PUBLIC_URL is a bare HTTPS origin
+// (no credentials, path, query, or fragment) with a non-empty hostname.
+func ValidatePublicURL(raw string) error {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil ||
+		!strings.EqualFold(u.Scheme, "https") ||
+		u.Host == "" ||
+		u.Hostname() == "" ||
+		u.User != nil ||
+		(u.Path != "" && u.Path != "/") ||
+		u.RawQuery != "" ||
+		u.Fragment != "" {
+		return fmt.Errorf("invalid MODORA_PUBLIC_URL %q: must be an HTTPS origin without credentials, path, query, or fragment", raw)
+	}
+	return nil
 }
 
 func envOrDefault(key, fallback string) string {

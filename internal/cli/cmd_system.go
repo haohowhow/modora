@@ -45,13 +45,23 @@ func (a *App) runHealth(ctx context.Context, b Backend, opts GlobalOptions, args
 	if err != nil {
 		return err
 	}
-	return a.writeJSON(opts, map[string]any{
+	if err := a.writeJSON(opts, map[string]any{
 		"mode":   res.Mode,
 		"target": res.Target,
 		"health": res.Health,
 		"ready":  res.Ready,
 		"ok":     res.OK,
-	})
+	}); err != nil {
+		return err
+	}
+	if !res.OK {
+		return &CLIError{
+			Code:     "NOT_READY",
+			Message:  "Modora backend is not ready",
+			ExitCode: ExitError,
+		}
+	}
+	return nil
 }
 
 func (a *App) runMeta(ctx context.Context, b Backend, opts GlobalOptions, args []string) error {

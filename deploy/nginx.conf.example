@@ -9,14 +9,15 @@ log_format modora_safe '$remote_addr - $time_local "$request_method $modora_reda
                        '$status $body_bytes_sent "$http_user_agent"';
 
 map $request_uri $modora_redacted_uri {
-    ~^(/sub(?:-asset)?/)[^/]+(/.*)$  $1[REDACTED]$2;
-    ~^(/sub(?:-asset)?/)[^/?]+       $1[REDACTED];
-    default                          $request_uri;
+    ~^(/+sub(?:-asset)?/)[^/]+(/.*)$  $1[REDACTED]$2;
+    ~^(/+sub(?:-asset)?/)[^/?]+       $1[REDACTED];
+    default                           $request_uri;
 }
 
 server {
     listen 443 ssl http2;
     server_name modora.example.com;
+    client_max_body_size 10m;
 
     ssl_certificate     /etc/letsencrypt/live/modora.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/modora.example.com/privkey.pem;

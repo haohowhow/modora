@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"modora.local/server/internal/fetch"
+	"modora.local/server/internal/notify"
 	"modora.local/server/internal/surge"
 )
 
@@ -23,12 +24,12 @@ func (s *Service) scriptAssetURL(sha256Hex string) string {
 
 func (s *Service) loadLockedScriptMapWith(ctx context.Context, q dbQueryer, subscriptionID string) (map[string]string, map[string]ScriptLockRecord, error) {
 	rows, err := q.QueryContext(ctx, `
-SELECT l.id, l.subscription_id, l.script_name, l.original_url, l.snapshot_id, l.sha256, l.locked_by, l.locked_at,
+SELECT l.id, l.subscription_id, l.script_name, l.original_url, l.encrypted_url, l.snapshot_id, l.sha256, l.locked_by, l.locked_at,
        COALESCE(sn.size_bytes, 0)
 FROM subscription_script_locks l
 LEFT JOIN script_snapshots sn ON sn.id = l.snapshot_id
 WHERE l.subscription_id = ?
-ORDER BY l.original_url ASC`, subscriptionID)
+ORDER BY l.original_url ASC, l.id ASC`, subscriptionID)
 	if err != nil {
 		return nil, nil, internalError(err)
 	}
@@ -38,8 +39,14 @@ ORDER BY l.original_url ASC`, subscriptionID)
 	byURL := make(map[string]ScriptLockRecord)
 	for rows.Next() {
 		var rec ScriptLockRecord
-		if err := rows.Scan(&rec.ID, &rec.SubscriptionID, &rec.ScriptName, &rec.OriginalURL, &rec.SnapshotID, &rec.SHA256, &rec.LockedBy, &rec.LockedAt, &rec.SizeBytes); err != nil {
+		var encURL []byte
+		if err := rows.Scan(&rec.ID, &rec.SubscriptionID, &rec.ScriptName, &rec.OriginalURL, &encURL, &rec.SnapshotID, &rec.SHA256, &rec.LockedBy, &rec.LockedAt, &rec.SizeBytes); err != nil {
 			return nil, nil, internalError(err)
+		}
+		if len(encURL) > 0 {
+			if plainURL, decErr := s.decryptString(encURL); decErr == nil && plainURL != "" {
+				rec.OriginalURL = plainURL
+			}
 		}
 		rec.LockedAt = normalizeTime(rec.LockedAt)
 		rec.PinnedURL = s.scriptAssetURL(rec.SHA256)
@@ -154,28 +161,29 @@ func (s *Service) LockSubscriptionScript(ctx context.Context, actor, subscriptio
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var existingSnapID string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM script_snapshots WHERE sha256 = ?`, bodySHA).Scan(&existingSnapID)
-	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := tx.ExecContext(ctx, `
-INSERT INTO script_snapshots (id, url_hash, encrypted_url, sha256, encrypted_body, content_type, size_bytes, key_version, fetched_at)
+	if _, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO script_snapshots (id, url_hash, encrypted_url, sha256, encrypted_body, content_type, size_bytes, key_version, fetched_at)
 VALUES (?, ?, ?, ?, ?, 'application/javascript; charset=utf-8', ?, ?, ?)`,
-			snapshotID, urlHash, encURL, bodySHA, encBody, len(resp.Body), s.box.KeyVersion(), now); err != nil {
-			return ScriptLockRecord{}, internalError(err)
-		}
-	} else if err != nil {
+		snapshotID, urlHash, encURL, bodySHA, encBody, len(resp.Body), s.box.KeyVersion(), now); err != nil {
 		return ScriptLockRecord{}, internalError(err)
-	} else {
-		snapshotID = existingSnapID
 	}
+	var existingSnapID string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM script_snapshots WHERE sha256 = ?`, bodySHA).Scan(&existingSnapID); err != nil {
+		return ScriptLockRecord{}, internalError(err)
+	}
+	snapshotID = existingSnapID
 
+	maskedURL := notify.MaskURL(originalURL)
 	var existingLockID string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM subscription_script_locks WHERE subscription_id = ? AND original_url = ?`, subscriptionID, originalURL).Scan(&existingLockID)
+	err = tx.QueryRowContext(ctx, `
+SELECT id FROM subscription_script_locks
+WHERE subscription_id = ? AND (url_hash = ? OR (url_hash = '' AND original_url = ?))`,
+		subscriptionID, urlHash, originalURL).Scan(&existingLockID)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO subscription_script_locks (id, subscription_id, script_name, original_url, snapshot_id, sha256, locked_by, locked_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			lockID, subscriptionID, scriptName, originalURL, snapshotID, bodySHA, actor, now); err != nil {
+INSERT INTO subscription_script_locks (id, subscription_id, script_name, original_url, encrypted_url, url_hash, key_version, snapshot_id, sha256, locked_by, locked_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			lockID, subscriptionID, scriptName, maskedURL, encURL, urlHash, s.box.KeyVersion(), snapshotID, bodySHA, actor, now); err != nil {
 			return ScriptLockRecord{}, internalError(err)
 		}
 	} else if err != nil {
@@ -183,9 +191,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 	} else {
 		lockID = existingLockID
 		if _, err := tx.ExecContext(ctx, `
-UPDATE subscription_script_locks SET script_name = ?, snapshot_id = ?, sha256 = ?, locked_by = ?, locked_at = ?
+UPDATE subscription_script_locks SET script_name = ?, original_url = ?, encrypted_url = ?, url_hash = ?, key_version = ?, snapshot_id = ?, sha256 = ?, locked_by = ?, locked_at = ?
 WHERE id = ?`,
-			scriptName, snapshotID, bodySHA, actor, now, lockID); err != nil {
+			scriptName, maskedURL, encURL, urlHash, s.box.KeyVersion(), snapshotID, bodySHA, actor, now, lockID); err != nil {
 			return ScriptLockRecord{}, internalError(err)
 		}
 	}

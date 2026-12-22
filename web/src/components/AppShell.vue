@@ -61,7 +61,11 @@ function go(path: string) {
 }
 
 async function handleLockPreview() {
-  await store.logout()
+  try {
+    await store.logout()
+  } catch (err) {
+    message.warning(err instanceof Error ? err.message : '退出请求失败，已清除本地登录状态')
+  }
   message.info(
     store.metaStatus.value.mode === 'mock' ? '已锁定，输入任意密码可再次进入' : '已退出登录',
   )

@@ -170,6 +170,28 @@ func (s *Service) TestNotification(ctx context.Context, actor string) ([]notify.
 	return results, nil
 }
 
+// WaitNotifications blocks until pending async notifications finish or timeout elapses.
+func (s *Service) WaitNotifications(timeout time.Duration) {
+	if s == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		s.notifyWG.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		<-done
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 func (s *Service) dispatchNotification(event, title, body string) {
 	if s.notifier == nil {
 		return
@@ -187,9 +209,16 @@ func (s *Service) dispatchNotification(event, title, body string) {
 		Body:      body,
 		Timestamp: s.now(),
 	}
+	s.notifyWG.Add(1)
 	go func() {
+		defer s.notifyWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = s.notifier.Send(ctx, cfg, msg)
+		results := s.notifier.Send(ctx, cfg, msg)
+		for _, r := range results {
+			if !r.Success && r.Error != "" {
+				_ = s.recordAudit(context.Background(), "system", "notifications.delivery_failed", "system", "notifications", r.Channel, "error", r.Channel+" 推送失败："+r.Error)
+			}
+		}
 	}()
 }

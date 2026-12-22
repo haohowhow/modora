@@ -15,11 +15,13 @@
 
 ```bash
 # 1. 生成主加密密钥（仅首次执行）
-umask 077
-mkdir -p secrets
+mkdir -m 0700 -p secrets
 if [ ! -e secrets/master.key ]; then
   openssl rand -hex 32 > secrets/master.key
 fi
+# 父目录 0700 保护宿主机隔离，文件 0644 确保容器 UID 10001 可读
+# （若使用 rootful Docker 且希望更严格权限，可改为：sudo chown 0:10001 secrets/master.key && sudo chmod 0640 secrets/master.key）
+chmod 0644 secrets/master.key
 
 # 2. 创建并编辑环境配置
 cp .env.example .env
@@ -144,6 +146,9 @@ curl --fail --silent --show-error http://127.0.0.1:8765/readyz
 
 ```bash
 # 1. 在线一致性加密备份（使用 SQLite VACUUM INTO，生成 0600 文件，拒绝覆盖已有文件）
+# 标准 rootful Docker 需保证宿主机目录对容器 UID 10001 可写：
+#   mkdir -p backups && sudo chown 10001:10001 backups
+# Rootless Docker 可改用命名卷或在容器内生成到 /data 后 docker compose cp 拷出。
 mkdir -p backups
 docker compose run --rm -v "$PWD/backups:/backups" modora \
   backup "/backups/modora-$(date -u +%Y%m%dT%H%M%SZ).enc" --encrypt
@@ -163,7 +168,7 @@ docker compose run --rm modora verify
 |---|---|
 | `db_path` | 校验的数据库文件路径 |
 | `integrity_ok` | SQLite `integrity_check` 是否通过 |
-| `schema_version` | 当前已应用的最新迁移文件名（如 `0005_m6_features.sql`） |
+| `schema_version` | 当前已应用的最新迁移文件名（如 `0006_script_lock_url_encryption.sql`） |
 | `key_checked` / `key_valid` | 是否执行了主密钥金丝雀校验以及是否匹配 |
 | `instance_count` / `subscription_count` | 模块实例与订阅总数 |
 | `active_subscription_tokens` / `active_api_tokens` | 有效订阅下载令牌与 API 令牌数量 |
@@ -192,7 +197,7 @@ docker compose run --rm modora verify
 |---|---|---|
 | 启动报 `master encryption key does not match database` | `secrets/master.key` 被替换、为空或指向错误文件 | **切勿删除数据卷或重新生成密钥**；恢复与该数据库匹配的原始 `master.key` |
 | `GET /readyz` 返回 `503` | 数据库未迁移、卷只读或密钥校验失败 | 查看 `/readyz` 返回的 `checks.database`、`checks.migrations`、`checks.key`，针对性执行 `modora migrate` 或核对密钥/权限 |
-| 反向代理后登录成功但刷新又跳回登录页 | 反向代理未传 `X-Forwarded-Proto: https`，导致浏览器未回传 `Secure` Cookie | 检查 Caddy/Nginx 代理配置，确认已转发 `X-Forwarded-Proto: https` 且使用 HTTPS 访问 |
+| 反向代理后登录成功但刷新又跳回登录页 | 浏览器通过明文 HTTP 访问却携带了 `X-Forwarded-Proto: https`（导致服务端下发 `Secure` Cookie 后浏览器不回传），或代理未透传正确 `Host` 触发同源校验失败 | 确认使用真实 HTTPS 访问、反向代理正确透传 `Host` 与 `X-Forwarded-Proto: https`，且避免在明文 HTTP 下伪造 HTTPS 协议头 |
 | 容器提示无法打开 `/data/modora.db` 或密钥 | 宿主机挂载目录/密钥文件权限与 UID `10001` 不匹配 | 调整挂载卷属主为 `10001:10001`，并确保密钥文件对容器用户可读（如 `0644` 在仅宿主机 root 可进目录，或属组 `10001` 设为 `0640`） |
 | `modora admin init` 报 `administrator already initialized` | 数据库中已存在管理员账号 | 该命令仅用于首次初始化；若确需重置，请先备份数据库再操作 |
 

@@ -77,3 +77,37 @@ func TestLoadOverridesAndValidation(t *testing.T) {
 		t.Error("expected error for invalid MODORA_UNATTENDED")
 	}
 }
+
+func TestValidatePublicURL(t *testing.T) {
+	cases := []struct {
+		raw     string
+		wantErr bool
+	}{
+		{"   ", false},
+		{"https://example.com/", false},
+		{"  https://example.com/  ", false},
+		{"http://example.com", true},
+		{"https://example.com/subpath", true},
+		{"https://:443", true},
+		{"https://user:pass@example.com", true},
+		{"https://example.com?a=1", true},
+		{"https://example.com#frag", true},
+	}
+	for _, tc := range cases {
+		err := ValidatePublicURL(tc.raw)
+		if tc.wantErr && err == nil {
+			t.Errorf("ValidatePublicURL(%q) expected error, got nil", tc.raw)
+		}
+		if !tc.wantErr && err != nil {
+			t.Errorf("ValidatePublicURL(%q) unexpected error: %v", tc.raw, err)
+		}
+	}
+	t.Setenv("MODORA_PUBLIC_URL", "  https://example.com/  ")
+	t.Setenv("MODORA_CHECK_INTERVAL", "1h")
+	t.Setenv("MODORA_RETAIN_RELEASES", "30")
+	t.Setenv("MODORA_UNATTENDED", "false")
+	cfg, err := Load()
+	if err != nil || cfg.PublicURL != "https://example.com" {
+		t.Fatalf("Load() PublicURL = %q, err=%v; want https://example.com", cfg.PublicURL, err)
+	}
+}

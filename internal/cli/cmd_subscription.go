@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -129,7 +128,7 @@ func (a *App) runSubCreate(ctx context.Context, b Backend, opts GlobalOptions, a
 	if err != nil {
 		return err
 	}
-	if err := rejectExtraArgs(pos, 0, "modora sub create --name NAME --slug SLUG [--platform ios|macos|tvos] [--core-version VER] [--auto-publish manual|safe|off]"); err != nil {
+	if err := rejectExtraArgs(pos, 0, "modora sub create --name NAME --slug SLUG [--platform ios|macos|tvos] [--core-version VER] [--auto-publish manual|safe|paused]"); err != nil {
 		return err
 	}
 	if strings.TrimSpace(in.Name) == "" {
@@ -280,7 +279,7 @@ func parseMembersJSON(raw []byte) ([]release.SubscriptionMember, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if strings.HasPrefix(trimmed, "[") {
 		var list []release.SubscriptionMember
-		if err := json.Unmarshal([]byte(trimmed), &list); err != nil {
+		if err := decodeJSONStrict([]byte(trimmed), &list); err != nil {
 			return nil, usageError("invalid members JSON array: %v", err)
 		}
 		return list, nil
@@ -532,7 +531,7 @@ func parseOverridesJSON(raw []byte) ([]surge.OverrideRule, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if strings.HasPrefix(trimmed, "[") {
 		var list []surge.OverrideRule
-		if err := json.Unmarshal([]byte(trimmed), &list); err != nil {
+		if err := decodeJSONStrict([]byte(trimmed), &list); err != nil {
 			return nil, usageError("invalid overrides JSON array: %v", err)
 		}
 		return list, nil
@@ -581,6 +580,9 @@ func (a *App) runSubAddOverride(ctx context.Context, b Backend, opts GlobalOptio
 		return usageError("--section and --action are required")
 	}
 	rule.Enabled = true
+	if enabledSet && disable {
+		return usageError("cannot combine --enabled with --disable")
+	}
 	if enabledSet {
 		rule.Enabled = enabled
 	} else if disable {

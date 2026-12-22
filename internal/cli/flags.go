@@ -191,11 +191,22 @@ func (p *flagParser) Parse(args []string) ([]string, error) {
 	return pos, nil
 }
 
-// extractGlobalFlags strips global options from anywhere in args before subcommand dispatch.
+// extractGlobalFlags strips global options from anywhere in args before subcommand dispatch,
+// without stealing values that belong to a preceding subcommand flag.
 func extractGlobalFlags(args []string, opts *GlobalOptions) ([]string, error) {
 	rest := make([]string, 0, len(args))
+	subcmdBoolFlags := map[string]bool{
+		"all": true, "artifact": true, "confirm-all-risks": true, "disable": true,
+		"enabled": true, "include": true, "stdin": true, "summary": true,
+	}
+	expectingSubValue := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if expectingSubValue {
+			rest = append(rest, arg)
+			expectingSubValue = false
+			continue
+		}
 		if arg == "--" {
 			rest = append(rest, args[i:]...)
 			break
@@ -206,6 +217,9 @@ func extractGlobalFlags(args []string, opts *GlobalOptions) ([]string, error) {
 		}
 		if !strings.HasPrefix(arg, "--") {
 			rest = append(rest, arg)
+			if strings.HasPrefix(arg, "-") && len(arg) == 2 && (arg == "-f" || arg == "-d" || arg == "-H" || arg == "-q") {
+				expectingSubValue = true
+			}
 			continue
 		}
 		name := arg[2:]
@@ -304,6 +318,9 @@ func extractGlobalFlags(args []string, opts *GlobalOptions) ([]string, error) {
 			}
 		default:
 			rest = append(rest, arg)
+			if !hasInline && !subcmdBoolFlags[name] {
+				expectingSubValue = true
+			}
 		}
 	}
 	return rest, nil

@@ -67,6 +67,8 @@ async function copyDownloadPreview(url: string) {
   const ok = await copyTextToClipboard(url)
   if (ok) {
     message.info('已复制链接预览（如需完整私密链接，请新建或重置链接）')
+  } else {
+    message.warning('自动复制失败，请手动选中链接复制')
   }
 }
 </script>

@@ -12,7 +12,7 @@ modora.example.com {
 	log {
 		output file /var/log/caddy/modora.access.log
 		format filter {
-			request>uri regexp `^(/sub(?:-asset)?/)[^/]+` `${1}[REDACTED]`
+			request>uri regexp `^(/+sub(?:-asset)?/)[^/]+` `${1}[REDACTED]`
 			request>headers>Authorization delete
 			request>headers>Cookie delete
 		}

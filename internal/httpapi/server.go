@@ -87,15 +87,22 @@ func NewRouter(opts Options) *gin.Engine {
 	}
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
+	_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
 	r.Use(safeRecoveryMiddleware(opts.Logger))
 	r.Use(requestIDMiddleware())
 	r.Use(accessLogMiddleware(opts.Logger))
 
-	r.GET("/healthz", func(c *gin.Context) {
+	healthHandler := func(c *gin.Context) {
+		if c.Request.Method == http.MethodHead {
+			c.Status(http.StatusOK)
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
+	}
+	r.GET("/healthz", healthHandler)
+	r.HEAD("/healthz", healthHandler)
 
-	r.GET("/readyz", func(c *gin.Context) {
+	readyHandler := func(c *gin.Context) {
 		ctx := c.Request.Context()
 		checks := gin.H{}
 		ready := true
@@ -140,8 +147,14 @@ func NewRouter(opts Options) *gin.Engine {
 			status = http.StatusServiceUnavailable
 			state = "not_ready"
 		}
+		if c.Request.Method == http.MethodHead {
+			c.Status(status)
+			return
+		}
 		c.JSON(status, gin.H{"status": state, "checks": checks})
-	})
+	}
+	r.GET("/readyz", readyHandler)
+	r.HEAD("/readyz", readyHandler)
 
 	api := r.Group("/api/v1")
 	api.GET("/meta", func(c *gin.Context) {
@@ -175,16 +188,25 @@ func NewRouter(opts Options) *gin.Engine {
 		registerMCPRoutes(protected, opts.MCP)
 	}
 
-	r.GET("/sub/:token/:file", func(c *gin.Context) {
+	subHandler := func(c *gin.Context) {
 		handleSubscriptionDownload(c, opts.Release)
-	})
-	r.GET("/sub-asset/:token/:file", func(c *gin.Context) {
+	}
+	subAssetHandler := func(c *gin.Context) {
 		handleScriptAssetDownload(c, opts.Release)
-	})
+	}
+	r.GET("/sub/:token/:file", subHandler)
+	r.HEAD("/sub/:token/:file", subHandler)
+	r.GET("/sub-asset/:token/:file", subAssetHandler)
+	r.HEAD("/sub-asset/:token/:file", subAssetHandler)
 
 	r.NoRoute(func(c *gin.Context) {
 		reqPath := c.Request.URL.Path
-		if strings.HasPrefix(reqPath, "/api/") || strings.HasPrefix(reqPath, "/sub/") || strings.HasPrefix(reqPath, "/sub-asset/") {
+		if (c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead) ||
+			strings.HasPrefix(reqPath, "/api/") ||
+			strings.HasPrefix(reqPath, "/sub/") ||
+			strings.HasPrefix(reqPath, "/sub-asset/") ||
+			reqPath == "/healthz" ||
+			reqPath == "/readyz" {
 			writeError(c, http.StatusNotFound, "NOT_FOUND", "resource not found")
 			return
 		}
@@ -267,10 +289,20 @@ func decodeStrictJSON(c *gin.Context, dst any) bool {
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dst); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeError(c, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds 8 MiB limit")
+			return false
+		}
 		writeError(c, http.StatusBadRequest, "INVALID_JSON", "request body must be valid JSON with expected fields")
 		return false
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeError(c, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds 8 MiB limit")
+			return false
+		}
 		writeError(c, http.StatusBadRequest, "INVALID_JSON", "request body must contain a single JSON object")
 		return false
 	}
@@ -318,11 +350,12 @@ func authMiddleware(authSvc *auth.Service) gin.HandlerFunc {
 				c.Abort()
 				return
 			}
-			required := requiredScope(c.Request.Method, c.Request.URL.Path)
-			if !containsScope(info.Scopes, required) {
-				writeError(c, http.StatusForbidden, "FORBIDDEN", "API token is missing required scope: "+required)
-				c.Abort()
-				return
+			for _, required := range requiredScopes(c.Request.Method, c.Request.URL.Path) {
+				if !containsScope(info.Scopes, required) {
+					writeError(c, http.StatusForbidden, "FORBIDDEN", "API token is missing required scope: "+required)
+					c.Abort()
+					return
+				}
 			}
 			actor := info.Name
 			if actor == "" {
@@ -375,58 +408,76 @@ func checkCrossOrigin(c *gin.Context) bool {
 	if strings.EqualFold(strings.TrimSpace(c.GetHeader("Sec-Fetch-Site")), "cross-site") {
 		return false
 	}
+	isSecure := requestIsHTTPS(c)
 	if origin := strings.TrimSpace(c.GetHeader("Origin")); origin != "" {
-		return sameOrigin(origin, c.Request.Host)
+		return sameOrigin(origin, c.Request.Host, isSecure)
 	}
 	if referer := strings.TrimSpace(c.GetHeader("Referer")); referer != "" {
 		u, err := url.Parse(referer)
 		if err != nil || u.Scheme == "" || u.Host == "" {
 			return false
 		}
-		return sameOrigin(u.Scheme+"://"+u.Host, c.Request.Host)
+		return sameOrigin(u.Scheme+"://"+u.Host, c.Request.Host, isSecure)
 	}
 	return true
 }
 
-func sameOrigin(origin, host string) bool {
+func sameOrigin(origin, host string, isSecure bool) bool {
 	origin = strings.TrimRight(strings.ToLower(strings.TrimSpace(origin)), "/")
 	host = strings.ToLower(strings.TrimSpace(host))
 	if origin == "null" || origin == "" {
 		return false
 	}
-	for _, prefix := range []string{"https://", "http://"} {
-		if strings.HasPrefix(origin, prefix) {
-			return origin[len(prefix):] == host
-		}
+	if strings.HasPrefix(origin, "https://") {
+		return origin[len("https://"):] == host
+	}
+	if !isSecure && strings.HasPrefix(origin, "http://") {
+		return origin[len("http://"):] == host
 	}
 	return false
 }
 
-func requiredScope(method, path string) string {
+func requiredScopes(method, path string) []string {
 	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
-		return string(auth.ScopeRead)
+		return []string{string(auth.ScopeRead)}
 	}
 	clean := strings.TrimSuffix(path, "/")
 	if clean == "/api/v1/mcp" {
 		// Per-tool scopes are enforced inside mcp.Server on tools/call.
-		return string(auth.ScopeRead)
+		return nil
+	}
+	if clean == "/api/v1/tokens" || (strings.HasPrefix(clean, "/api/v1/tokens/") && strings.HasSuffix(clean, "/revoke")) {
+		return []string{
+			string(auth.ScopeRead),
+			string(auth.ScopeWriteDraft),
+			string(auth.ScopePublish),
+			string(auth.ScopeRollback),
+		}
+	}
+	if clean == "/api/v1/unattended" || clean == "/api/v1/unattended/runs" ||
+		clean == "/api/v1/notifications" || clean == "/api/v1/notifications/test" {
+		return []string{string(auth.ScopePublish)}
 	}
 	parts := strings.Split(clean, "/")
-	// /api/v1/subscriptions/{id}/releases or /rollback
+	// /api/v1/subscriptions/{id}/...
 	if len(parts) >= 6 && parts[1] == "api" && parts[2] == "v1" && parts[3] == "subscriptions" {
 		switch parts[5] {
 		case "releases":
 			if len(parts) == 6 {
-				return string(auth.ScopePublish)
+				return []string{string(auth.ScopePublish)}
 			}
 			if len(parts) >= 8 && parts[7] == "pin" {
-				return string(auth.ScopePublish)
+				return []string{string(auth.ScopePublish)}
+			}
+		case "token":
+			if len(parts) >= 7 && parts[6] == "rotate" {
+				return []string{string(auth.ScopePublish)}
 			}
 		case "rollback":
-			return string(auth.ScopeRollback)
+			return []string{string(auth.ScopeRollback)}
 		}
 	}
-	return string(auth.ScopeWriteDraft)
+	return []string{string(auth.ScopeWriteDraft)}
 }
 
 func containsScope(scopes []string, required string) bool {

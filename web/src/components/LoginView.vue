@@ -15,6 +15,7 @@ const loading = ref(false)
 const loginHint = ref<string | null>(null)
 
 async function handleLogin() {
+  if (loading.value) return
   loading.value = true
   loginHint.value = null
   try {
@@ -87,16 +88,15 @@ async function handleLogin() {
               type="password"
               show-password-on="click"
               :placeholder="isMockMode ? '输入任意密码即可进入' : '请输入管理员密码'"
-              @keyup.enter="handleLogin"
             />
           </NFormItem>
           <NButton
             type="primary"
+            attr-type="submit"
             block
             size="large"
             style="margin-top: 16px"
             :loading="loading"
-            @click="handleLogin"
           >
             进入控制台
           </NButton>

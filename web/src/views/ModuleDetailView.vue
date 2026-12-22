@@ -66,6 +66,7 @@ function isStoredMasked(name: string): boolean {
 function syncFormFromModule() {
   const mod = moduleItem.value
   if (!mod) return
+  editingAlias.value = false
   aliasDraft.value = mod.alias
   const nextModes: Record<string, 'inherit' | 'custom'> = {}
   const nextInputs: Record<string, string> = {}
@@ -141,7 +142,7 @@ const hasSensitiveCustom = computed(() => {
     (def) =>
       sensitiveSet.value[def.name] &&
       argModeMap.value[def.name] === 'custom' &&
-      (argInputMap.value[def.name] ?? '') !== '',
+      (isStoredMasked(def.name) || (argInputMap.value[def.name] ?? '') !== ''),
   )
 })
 
@@ -511,7 +512,9 @@ async function handleDismissCandidate() {
                           ? '••••••••（已加密保存）'
                           : argInputMap[def.name] === ''
                             ? '（已设为空）'
-                            : argInputMap[def.name])
+                            : sensitiveSet[def.name] && !showSecretMap[def.name]
+                              ? '••••••••'
+                              : argInputMap[def.name])
                       : (def.hasDefault ? (def.defaultValue === '' ? '（空）' : def.defaultValue) : '未填写')
                   }}
                 </NText>

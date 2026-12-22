@@ -20,12 +20,99 @@ const SUPPORTED_SECTIONS = [
   'Host',
   'Script',
   'MITM',
+  'Panel',
+  'SSID Setting',
 ] as const
 
 const FORBIDDEN_SECTIONS = new Set(['Proxy', 'Proxy Group'])
 const FORBIDDEN_MITM_KEYS = new Set(['ca-p12', 'ca-passphrase'])
 const ARG_NAME_RE = /^[A-Za-z0-9_]+$/
 const PLACEHOLDER_RE = /\{\{\{([^{}]+)\}\}\}/g
+
+function splitTopLevelComma(s: string): string[] {
+  const parts: string[] = []
+  let cur = ''
+  let quote: string | null = null
+  let escaped = false
+  let braceDepth = 0
+  let atTokenStart = true
+  for (const ch of s) {
+    if (quote) {
+      cur += ch
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (ch === '\\') {
+        escaped = true
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (escaped) {
+      cur += ch
+      escaped = false
+      atTokenStart = false
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      cur += ch
+      atTokenStart = false
+    } else if (ch === '"' || (ch === "'" && atTokenStart)) {
+      quote = ch
+      cur += ch
+      atTokenStart = false
+    } else if (ch === '{') {
+      braceDepth += 1
+      cur += ch
+      atTokenStart = false
+    } else if (ch === '}') {
+      if (braceDepth > 0) braceDepth -= 1
+      cur += ch
+      atTokenStart = false
+    } else if (ch === ',' && braceDepth === 0) {
+      parts.push(cur)
+      cur = ''
+      atTokenStart = true
+    } else if (ch === ':' || ch === '=') {
+      cur += ch
+      atTokenStart = true
+    } else if (ch === ' ' || ch === '\t') {
+      cur += ch
+    } else {
+      cur += ch
+      atTokenStart = false
+    }
+  }
+  parts.push(cur)
+  return parts
+}
+
+function unquoteDefaultValue(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length < 2) return raw
+  const quote = trimmed[0]
+  if ((quote !== '"' && quote !== "'") || trimmed[trimmed.length - 1] !== quote) return raw
+  let out = ''
+  let escaped = false
+  for (let i = 1; i < trimmed.length - 1; i += 1) {
+    const ch = trimmed[i]
+    if (escaped) {
+      out += ch === quote || ch === '\\' ? ch : `\\${ch}`
+      escaped = false
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (ch === quote) return raw
+    out += ch
+  }
+  return escaped ? raw : out
+}
 
 export interface ParsedLine {
   lineNumber: number
@@ -179,7 +266,7 @@ export function parseModuleSource(raw: string): ParsedModule {
             requirement = value.trim()
             break
           case 'arguments': {
-            const parts = value.split(',')
+            const parts = splitTopLevelComma(value)
             for (const part of parts) {
               const entry = part.trim()
               if (!entry) continue
@@ -190,7 +277,10 @@ export function parseModuleSource(raw: string): ParsedModule {
                 continue
               }
               const hasDefault = colonIdx >= 0
-              const defaultValue = hasDefault ? entry.slice(colonIdx + 1) : undefined
+              let defaultValue = hasDefault ? entry.slice(colonIdx + 1) : undefined
+              if (defaultValue !== undefined) {
+                defaultValue = unquoteDefaultValue(defaultValue)
+              }
               if (!argDeclMap.has(name)) {
                 argDeclOrder.push(name)
               }

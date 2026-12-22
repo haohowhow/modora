@@ -17,7 +17,7 @@ Modora 的编译器位于 `internal/surge` 包，遵循**纯函数、零网络 I
 
 | 输出顺序 | 配置段 | 合并与冲突语义 |
 |---|---|---|
-| 1 | `[General]` | 按键检测冲突（大小写不敏感）；同名键取值不同阻断（`GENERAL_CONFLICT`），相同去重保留首条。 |
+| 1 | `[General]` | 按键检测冲突（大小写不敏感）；支持 `%APPEND%` / `%INSERT%` 列表合并去重，混用操作符或标量取值不同阻断（`GENERAL_CONFLICT`），相同标量去重保留首条。 |
 | 2 | `[Rule]` | 按成员顺序保留全部规则与优先级；提取策略名（含 `RULE-SET` / `DOMAIN-SET`），匹配条件重复发 `MATCH_OVERLAP` 警告。 |
 | 3 | `[URL Rewrite]` | 按顺序保留，匹配条件重复发 `MATCH_OVERLAP` 警告。 |
 | 4 | `[Header Rewrite]` | 按顺序保留，匹配条件重复发 `MATCH_OVERLAP` 警告。 |
@@ -94,7 +94,7 @@ Modora 的编译器位于 `internal/surge` 包，遵循**纯函数、零网络 I
 
 ## 6. 诊断码与风险码速查表
 
-### 6.1 编译器诊断码（共 29 个）
+### 6.1 编译器诊断码（共 31 个）
 
 | 诊断码 | 级别 | 触发原因 | 修复建议 |
 |---|---|---|---|
@@ -113,6 +113,8 @@ Modora 的编译器位于 `internal/surge` 包，遵循**纯函数、零网络 I
 | `MITM_FORBIDDEN_FIELD` | `error` | `[MITM]` 含 `ca-p12` 或 `ca-passphrase` | 根证书请在客户端本机管理，移出该模块 |
 | `MITM_UNSUPPORTED_FIELD` | `error` | `[MITM]` 含不在允许白名单内的字段 | 确认字段拼写或暂时禁用该模块 |
 | `MITM_MIXED_OPERATOR` | `error` | 多个模块混用 `%APPEND%`、`%INSERT%` 或直接覆写 `hostname` 且冲突 | 仅保留使用一致操作符的模块 |
+| `MITM_CONFLICT` | `error` | `[MITM]` 非 `hostname` 键（大小写不敏感）存在不同取值 | 关闭或移出其中一个冲突模块 |
+| `INVALID_SUBSCRIPTION_NAME` | `error` | 订阅名称包含 `\r`、`\n` 或 `\x00` 控制字符 | 移除换行和控制字符后重新保存 |
 | `DUPLICATE_SCRIPT` | `error` | 两个模块定义了同名但内容不同的 `[Script]` | 关闭或移出其中一个冲突模块 |
 | `DUPLICATE_SCRIPT_EXECUTION` | `warning` | 相同脚本路径存在类型/匹配重叠的执行定义 | 核对是否会导致重复触发脚本 |
 | `RELATIVE_PATH_UNRESOLVED` | `error` | `script-path` 或 `data-file` 为相对路径且无法依据来源基址解析 | 改用绝对 HTTPS 路径，或经 HTTPS URL 来源导入 |
@@ -122,7 +124,7 @@ Modora 的编译器位于 `internal/surge` 包，遵循**纯函数、零网络 I
 | `SSID_SETTING_CONFLICT` | `error` | `[SSID Setting]` 同一 SSID 配置不同 | 关闭其中一个冲突模块 |
 | `OVERRIDE_FORBIDDEN` | `error` | 本地覆写尝试操作 `[Proxy]`/`[Proxy Group]` 或修改根证书字段 | 移除违规覆写规则 |
 | `OVERRIDE_INVALID` | `error` | 本地覆写参数缺失、正则无效、目标段不支持或含注入字符 | 按规则修正覆写字段 |
-| `UNKNOWN_POLICY` | `error` | `[Rule]` 引用的策略名不在已配置的常用策略名清单中 | 在 **设置 → 常用策略名** 补全策略名，或修改对应参数 |
+| `UNKNOWN_POLICY` | `warning` | `[Rule]` 引用的策略名不在已配置的常用策略名清单中 | 在 **设置 → 常用策略名** 补全策略名，或修改对应参数 |
 | `POLICY_LIST_UNVERIFIED` | `info` | 未配置常用策略名清单，跳过策略引用校验 | 建议在 **设置 → 常用策略名** 中维护清单 |
 | `MATCH_OVERLAP` | `warning` | `[Rule]` 或重写段中匹配条件与前文重复 | 确认排序优先级是否符合预期（靠上者先命中） |
 | `RESIDUAL_PLACEHOLDER` | `error` | 编译后产物仍残留未替换的 `{{{...}}}` 占位符 | 检查参数声明与占位符拼写是否完全一致 |
@@ -134,9 +136,9 @@ Modora 的编译器位于 `internal/surge` 包，遵循**纯函数、零网络 I
 
 | 风险码 | 来源 | 含义 |
 |---|---|---|
-| `NEW_SCRIPT` | 无人值守策略评估 | 上游变更引入了新的脚本来源 |
-| `NEW_CRON` | 无人值守策略评估 | 上游变更引入了新的定时任务（`type=cron`） |
-| `EXPAND_MITM` | 无人值守策略评估 | 上游变更扩大了 `[MITM]` 解密域名范围 |
+| `NEW_SCRIPT` | 无人值守策略评估 & 手动预览 | 上游变更（或相对于当前线上版本）引入了新的脚本来源 |
+| `NEW_CRON` | 无人值守策略评估 & 手动预览 | 上游变更（或相对于当前线上版本）引入了新的定时任务（`type=cron`） |
+| `EXPAND_MITM` | 无人值守策略评估 & 手动预览 | 上游变更（或相对于当前线上版本）扩大了 `[MITM]` 解密域名范围 |
 | `DISABLE_CERT_VERIFY` | 编译器 & 无人值守 | 检测到开启 `skip-server-cert-verify`（含模块或本地覆写） |
 | `PARAM_MIGRATION` | 无人值守策略评估 | 上游参数新增必填项、改名或需要迁移确认 |
 | `EMPTY_MODULE` | 编译器 & 无人值守 | 编译产物为空或没有启用的模块成员 |

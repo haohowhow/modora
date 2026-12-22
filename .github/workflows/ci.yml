@@ -24,7 +24,9 @@ jobs:
           node-version-file: .node-version
 
       - name: Enable Corepack
-        run: corepack enable
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.29.0 --activate
 
       - name: Bootstrap dependencies
         run: make bootstrap

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUpdate, onMounted, ref, watch } from 'vue'
 import { NButton, NSpace, NTag, NText, useMessage } from 'naive-ui'
 import AppIcons from './AppIcons.vue'
 import { copyTextToClipboard } from '../utils/format'
@@ -37,6 +37,10 @@ async function scrollToHighlight() {
     el.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
 }
+
+onBeforeUpdate(() => {
+  lineRefs.value = {}
+})
 
 onMounted(scrollToHighlight)
 watch(() => [props.highlightLine, props.content], scrollToHighlight)

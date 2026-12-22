@@ -10,8 +10,10 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -59,8 +61,10 @@ type Client struct {
 	MaxRedirects int
 
 	// transport and lookupIP are only injectable by tests in this package.
-	transport http.RoundTripper
-	lookupIP  func(ctx context.Context, host string) ([]net.IPAddr, error)
+	transport     http.RoundTripper
+	lookupIP      func(ctx context.Context, host string) ([]net.IPAddr, error)
+	transportOnce sync.Once
+	defaultRT     http.RoundTripper
 }
 
 // NewClient constructs a Client with safe defaults per Section 7 of DEVELOPMENT.md.
@@ -130,18 +134,21 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		if ctx.Err() != nil || runCtx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
-			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: err.Error()}
-		}
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
-			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: err.Error()}
-		}
 		var fetchErr *Error
 		if AsError(err, &fetchErr) {
 			return Response{}, fetchErr
 		}
-		return Response{}, &Error{Code: "UPSTREAM_UNAVAILABLE", Message: err.Error()}
+		if ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) {
+			return Response{}, &Error{Code: "UPSTREAM_CANCELED", Message: "upstream request canceled"}
+		}
+		if runCtx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
+			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: sanitizeRequestError(err)}
+		}
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: sanitizeRequestError(err)}
+		}
+		return Response{}, &Error{Code: "UPSTREAM_UNAVAILABLE", Message: sanitizeRequestError(err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -168,7 +175,17 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 	limited := io.LimitReader(resp.Body, maxBytes+1)
 	body, err := io.ReadAll(limited)
 	if err != nil {
-		return Response{}, &Error{Code: "UPSTREAM_UNAVAILABLE", Message: err.Error()}
+		if ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) {
+			return Response{}, &Error{Code: "UPSTREAM_CANCELED", Message: "upstream request canceled"}
+		}
+		if runCtx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
+			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: sanitizeRequestError(err)}
+		}
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return Response{}, &Error{Code: "UPSTREAM_TIMEOUT", Message: sanitizeRequestError(err)}
+		}
+		return Response{}, &Error{Code: "UPSTREAM_UNAVAILABLE", Message: sanitizeRequestError(err)}
 	}
 	if int64(len(body)) > maxBytes {
 		return Response{}, &Error{Code: "RESPONSE_TOO_LARGE", Message: fmt.Sprintf("upstream response exceeds %d bytes", maxBytes)}
@@ -208,11 +225,25 @@ func AsError(err error, target **Error) bool {
 	return false
 }
 
+func sanitizeRequestError(err error) string {
+	for {
+		var urlErr *url.Error
+		if !errors.As(err, &urlErr) || urlErr.Err == nil {
+			break
+		}
+		err = urlErr.Err
+	}
+	return err.Error()
+}
+
 func (c *Client) buildTransport() http.RoundTripper {
 	if c.transport != nil {
 		return c.transport
 	}
-	return newSafeTransport(false, c.lookupIP)
+	c.transportOnce.Do(func() {
+		c.defaultRT = newSafeTransport(false, c.lookupIP)
+	})
+	return c.defaultRT
 }
 
 // NewSafeTransport constructs an http.Transport with SSRF defenses: no proxy,
@@ -315,8 +346,41 @@ func resolvePublicIPsWith(ctx context.Context, host string, lookup func(ctx cont
 	return ips, nil
 }
 
+var blockedPrefixes = []netip.Prefix{
+	// IPv4 special-purpose ranges
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT
+	netip.MustParsePrefix("127.0.0.0/8"),     // loopback
+	netip.MustParsePrefix("169.254.0.0/16"),  // link-local / cloud metadata
+	netip.MustParsePrefix("172.16.0.0/12"),   // RFC1918
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+	netip.MustParsePrefix("192.168.0.0/16"),  // RFC1918
+	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
+	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
+	netip.MustParsePrefix("224.0.0.0/4"),     // multicast
+	netip.MustParsePrefix("240.0.0.0/4"),     // reserved + broadcast
+	// IPv6 special-purpose ranges
+	netip.MustParsePrefix("::/96"),           // unspecified + deprecated IPv4-compatible
+	netip.MustParsePrefix("::1/128"),         // loopback
+	netip.MustParsePrefix("::ffff:0:0:0/96"), // IPv4-translated
+	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 well-known
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use
+	netip.MustParsePrefix("100::/64"),        // discard-only
+	netip.MustParsePrefix("2001::/32"),       // Teredo
+	netip.MustParsePrefix("2001:2::/48"),     // benchmarking
+	netip.MustParsePrefix("2001:20::/28"),    // ORCHIDv2
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation
+	netip.MustParsePrefix("2002::/16"),       // 6to4
+	netip.MustParsePrefix("fc00::/7"),        // ULA
+	netip.MustParsePrefix("fe80::/10"),       // link-local
+	netip.MustParsePrefix("ff00::/8"),        // multicast
+}
+
 // IsBlockedIP reports whether an IP is loopback, private, link-local,
-// multicast, unspecified, documentation, CGNAT, or otherwise non-public.
+// multicast, unspecified, documentation, CGNAT, NAT64, 6to4, Teredo, or otherwise non-public.
 func IsBlockedIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -329,41 +393,15 @@ func IsBlockedIP(ip net.IP) bool {
 		ip.IsMulticast() || ip.IsInterfaceLocalMulticast() || !ip.IsGlobalUnicast() {
 		return true
 	}
-	if v4 := ip.To4(); v4 != nil {
-		a, b := int(v4[0]), int(v4[1])
-		switch {
-		case a == 0, a == 10, a == 127:
-			return true
-		case a == 100 && b >= 64 && b <= 127: // CGNAT 100.64/10
-			return true
-		case a == 169 && b == 254:
-			return true
-		case a == 172 && b >= 16 && b <= 31:
-			return true
-		case a == 192 && b == 0 && v4[2] == 0: // 192.0.0.0/24
-			return true
-		case a == 192 && b == 0 && v4[2] == 2: // TEST-NET-1
-			return true
-		case a == 192 && b == 168:
-			return true
-		case a == 198 && (b == 18 || b == 19): // benchmarking
-			return true
-		case a == 198 && b == 51 && v4[2] == 100: // TEST-NET-2
-			return true
-		case a == 203 && b == 0 && v4[2] == 113: // TEST-NET-3
-			return true
-		case a >= 224: // multicast and reserved
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	for _, prefix := range blockedPrefixes {
+		if prefix.Contains(addr) {
 			return true
 		}
-		return false
-	}
-	// IPv6 ranges not always covered by IsPrivate/IsLinkLocal.
-	first := ip[0]
-	if first == 0xfc || first == 0xfd || first == 0xfe || first == 0xff {
-		return true
-	}
-	if ip.IsLoopback() || ip.IsUnspecified() {
-		return true
 	}
 	return false
 }

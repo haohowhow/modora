@@ -23,6 +23,8 @@ const (
 	diagMITMForbiddenField     = "MITM_FORBIDDEN_FIELD"
 	diagMITMUnsupportedField   = "MITM_UNSUPPORTED_FIELD"
 	diagMITMMixedOperator      = "MITM_MIXED_OPERATOR"
+	diagMITMConflict           = "MITM_CONFLICT"
+	diagInvalidSubName         = "INVALID_SUBSCRIPTION_NAME"
 	diagDuplicateScript        = "DUPLICATE_SCRIPT"
 	diagDuplicateScriptExec    = "DUPLICATE_SCRIPT_EXECUTION"
 	diagRelativePathUnresolved = "RELATIVE_PATH_UNRESOLVED"
@@ -167,20 +169,24 @@ func Compile(req CompileRequest) (CompileResult, error) {
 	seenScriptPaths := make(map[string][]scriptExecSeen)
 	seenHosts := make(map[string]hostSeen)
 	seenGeneral := make(map[string]generalSeen)
+	seenGeneralLists := make(map[string]*generalListState)
+	seenMITMKeys := make(map[string]generalSeen)
 	seenPanels := make(map[string]generalSeen)
 	seenSSIDs := make(map[string]generalSeen)
 	seenMatches := make(map[string]matchSeen)
 
 	sawRuleWithPolicy := false
-	certDisabledAliases := make([]string, 0)
-	certDisabledSeen := make(map[string]bool)
-	certDisabledID := ""
-	recordCertDisabled := func(mod ModuleInput) {
-		if !certDisabledSeen[mod.InstanceID] {
-			certDisabledSeen[mod.InstanceID] = true
-			certDisabledAliases = append(certDisabledAliases, mod.Alias)
-			certDisabledID = mod.InstanceID
-		}
+	subName := req.SubscriptionName
+	if strings.ContainsAny(subName, "\r\n\x00") {
+		addDiag(Diagnostic{
+			Code:       diagInvalidSubName,
+			Severity:   SeverityError,
+			Section:    "Metadata",
+			Line:       1,
+			Message:    "订阅名称包含换行或 NUL 控制字符，已阻止编译。",
+			Suggestion: "请去掉订阅名称中的换行符或控制字符。",
+		})
+		subName = strings.NewReplacer("\r", " ", "\n", " ", "\x00", "").Replace(subName)
 	}
 
 	activeMembers := 0
@@ -415,8 +421,10 @@ func Compile(req CompileRequest) (CompileResult, error) {
 				eq := strings.Index(trimmed, "=")
 				if eq > 0 {
 					scriptName := strings.TrimSpace(trimmed[:eq])
-					rhs := strings.TrimSpace(trimmed[eq+1:])
+					rhs := strings.TrimSpace(stripInlineComment(trimmed[eq+1:]))
+					normRHS := normalizeCommaSpacing(rhs)
 					resolvedRHS, meta, unresolved := processAttributeLine(rhs, "script-path", module.SourceURL)
+					normResolved := normalizeCommaSpacing(resolvedRHS)
 					if unresolved {
 						addDiag(Diagnostic{
 							Code:          diagRelativePathUnresolved,
@@ -432,6 +440,7 @@ func Compile(req CompileRequest) (CompileResult, error) {
 					if !unresolved && len(req.LockedScripts) > 0 {
 						if pinned, ok := req.LockedScripts[meta.path]; ok && pinned != "" {
 							resolvedRHS = replaceAttributeValue(resolvedRHS, "script-path", pinned)
+							normResolved = normalizeCommaSpacing(resolvedRHS)
 							meta.path = pinned
 						}
 					}
@@ -446,8 +455,9 @@ func Compile(req CompileRequest) (CompileResult, error) {
 					} else if resolvedRHS == rhs {
 						finalLine = trimmed
 					}
+					_ = normRHS
 					prev, exists := seenScripts[scriptName]
-					if exists && prev.rhs != resolvedRHS {
+					if exists && prev.rhs != normResolved {
 						addDiag(Diagnostic{
 							Code:          diagDuplicateScript,
 							Severity:      SeverityError,
@@ -460,7 +470,7 @@ func Compile(req CompileRequest) (CompileResult, error) {
 							Suggestion:    "去「包含的模块」里暂时关闭其中一个模块即可。",
 						})
 					} else if !exists {
-						seenScripts[scriptName] = scriptSeen{rhs: resolvedRHS, instanceAlias: module.Alias, line: lineNum}
+						seenScripts[scriptName] = scriptSeen{rhs: normResolved, instanceAlias: module.Alias, line: lineNum}
 						if meta.path != "" && !unresolved {
 							for _, other := range seenScriptPaths[meta.path] {
 								if other.name != scriptName && scriptExecOverlaps(other, meta) {
@@ -555,23 +565,63 @@ func Compile(req CompileRequest) (CompileResult, error) {
 					key := strings.TrimSpace(trimmed[:eq])
 					normKey := strings.ToLower(key)
 					val := strings.TrimSpace(trimmed[eq+1:])
-					if normKey == "skip-server-cert-verify" && isTruthyValue(val) {
-						recordCertDisabled(module)
+					op, rest := parseListOperator(val)
+					if listState, hasList := seenGeneralLists[normKey]; hasList {
+						if op == "scalar" || op != listState.op {
+							addDiag(Diagnostic{
+								Code:          diagGeneralConflict,
+								Severity:      SeverityError,
+								InstanceID:    module.InstanceID,
+								InstanceAlias: module.Alias,
+								Section:       "General",
+								Line:          lineNum,
+								Message:       "通用设置「" + key + "」在两个模块里使用了不兼容的操作符或值，无法自动合并。",
+								Related:       []string{"和「" + listState.instanceAlias + "」第 " + itoa(listState.line) + " 行设置冲突"},
+								Suggestion:    "关闭其中冲突的模块即可继续发布。",
+							})
+						} else {
+							listState.appendItems(rest)
+							prefix := "%APPEND%"
+							if listState.op == "insert" {
+								prefix = "%INSERT%"
+							}
+							buckets["General"][listState.bucketIdx].text = listState.rawKey + " = " + prefix + " " + strings.Join(listState.items, ", ")
+						}
+						continue
 					}
-					prev, exists := seenGeneral[normKey]
-					if exists && prev.value != val {
-						addDiag(Diagnostic{
-							Code:          diagGeneralConflict,
-							Severity:      SeverityError,
-							InstanceID:    module.InstanceID,
-							InstanceAlias: module.Alias,
-							Section:       "General",
-							Line:          lineNum,
-							Message:       "通用设置「" + key + "」在两个模块里写了不同值，无法自动合并。",
-							Related:       []string{"和「" + prev.instanceAlias + "」第 " + itoa(prev.line) + " 行设置冲突"},
-							Suggestion:    "关闭其中冲突的模块即可继续发布。",
-						})
-					} else if !exists {
+					if prev, exists := seenGeneral[normKey]; exists {
+						if op != "scalar" || prev.value != val {
+							addDiag(Diagnostic{
+								Code:          diagGeneralConflict,
+								Severity:      SeverityError,
+								InstanceID:    module.InstanceID,
+								InstanceAlias: module.Alias,
+								Section:       "General",
+								Line:          lineNum,
+								Message:       "通用设置「" + key + "」在两个模块里写了不同值，无法自动合并。",
+								Related:       []string{"和「" + prev.instanceAlias + "」第 " + itoa(prev.line) + " 行设置冲突"},
+								Suggestion:    "关闭其中冲突的模块即可继续发布。",
+							})
+						}
+						continue
+					}
+					if op == "append" || op == "insert" {
+						ls := &generalListState{
+							rawKey:        key,
+							op:            op,
+							seen:          make(map[string]bool),
+							bucketIdx:     len(buckets["General"]),
+							instanceAlias: module.Alias,
+							line:          lineNum,
+						}
+						ls.appendItems(rest)
+						seenGeneralLists[normKey] = ls
+						prefix := "%APPEND%"
+						if op == "insert" {
+							prefix = "%INSERT%"
+						}
+						buckets["General"] = append(buckets["General"], entry(key+" = "+prefix+" "+strings.Join(ls.items, ", ")))
+					} else {
 						seenGeneral[normKey] = generalSeen{value: val, instanceAlias: module.Alias, line: lineNum}
 						buckets["General"] = append(buckets["General"], entry(trimmed))
 					}
@@ -610,9 +660,6 @@ func Compile(req CompileRequest) (CompileResult, error) {
 						Suggestion:    "请确认字段名称或暂时关闭此模块。",
 					})
 					continue
-				}
-				if key == "skip-server-cert-verify" && isTruthyValue(rhs) {
-					recordCertDisabled(module)
 				}
 				if key == "hostname" {
 					upperRHS := strings.ToUpper(rhs)
@@ -662,9 +709,6 @@ func Compile(req CompileRequest) (CompileResult, error) {
 						} else if !hasMITMOverride {
 							hasMITMOverride = true
 							mitmOverrideRHS = rhs
-						}
-						if !mitmOtherSet[trimmed] {
-							mitmOtherSet[trimmed] = true
 							mitmOtherLines = append(mitmOtherLines, entry(trimmed))
 						}
 					}
@@ -691,9 +735,27 @@ func Compile(req CompileRequest) (CompileResult, error) {
 							Suggestion:    "暂时关闭其中使用不同操作符写法的模块即可。",
 						})
 					}
-				} else if !mitmOtherSet[trimmed] {
-					mitmOtherSet[trimmed] = true
-					mitmOtherLines = append(mitmOtherLines, entry(trimmed))
+				} else {
+					prev, exists := seenMITMKeys[key]
+					if exists && !strings.EqualFold(prev.value, rhs) {
+						addDiag(Diagnostic{
+							Code:          diagMITMConflict,
+							Severity:      SeverityError,
+							InstanceID:    module.InstanceID,
+							InstanceAlias: module.Alias,
+							Section:       "MITM",
+							Line:          lineNum,
+							Message:       "MITM 设置「" + key + "」在两个模块里写了不同值（" + prev.value + " 与 " + rhs + "），无法自动合并。",
+							Related:       []string{"和「" + prev.instanceAlias + "」第 " + itoa(prev.line) + " 行设置冲突"},
+							Suggestion:    "关闭其中冲突的模块即可继续发布。",
+						})
+					} else if !exists {
+						seenMITMKeys[key] = generalSeen{value: rhs, instanceAlias: module.Alias, line: lineNum}
+						if !mitmOtherSet[key] {
+							mitmOtherSet[key] = true
+							mitmOtherLines = append(mitmOtherLines, entry(trimmed))
+						}
+					}
 				}
 			case "Panel":
 				eq := strings.Index(trimmed, "=")
@@ -790,13 +852,22 @@ func Compile(req CompileRequest) (CompileResult, error) {
 		}
 	}
 
-	overrideHits := applyOverrides(req.Overrides, buckets, &diagnostics, func(alias, id string) {
-		if !certDisabledSeen[id] {
-			certDisabledSeen[id] = true
-			certDisabledAliases = append(certDisabledAliases, alias)
-			certDisabledID = id
+	overrideHits := applyOverrides(req.Overrides, buckets, &diagnostics, nil)
+
+	// Evaluate DISABLE_CERT_VERIFY on the final merged+overridden buckets so
+	// removing skip-server-cert-verify via override does not emit a stale risk.
+	certDisabledAliases := make([]string, 0)
+	certDisabledSeen := make(map[string]bool)
+	certDisabledID := ""
+	for _, sec := range []string{"General", "MITM"} {
+		for _, ent := range buckets[sec] {
+			if isCertVerifyDisabledLine(ent.text) && !certDisabledSeen[ent.instanceID] {
+				certDisabledSeen[ent.instanceID] = true
+				certDisabledAliases = append(certDisabledAliases, ent.instanceAlias)
+				certDisabledID = ent.instanceID
+			}
 		}
-	})
+	}
 
 	if len(certDisabledAliases) > 0 {
 		risk := Risk{
@@ -821,7 +892,7 @@ func Compile(req CompileRequest) (CompileResult, error) {
 		})
 	}
 
-	outBlocks := []string{"#!name=" + req.SubscriptionName}
+	outBlocks := []string{"#!name=" + subName}
 	sourceMap := make([]SourceMapping, 0)
 	mapByOutLine := make(map[int]SourceMapping)
 	for _, sec := range supportedSectionOrder {
@@ -950,51 +1021,105 @@ func processAttributeLine(rhs, attrKey, sourceURL string) (string, scriptMeta, b
 	return strings.Join(out, ", "), meta, unresolved
 }
 
+type generalListState struct {
+	rawKey        string
+	op            string
+	items         []string
+	seen          map[string]bool
+	bucketIdx     int
+	instanceAlias string
+	line          int
+}
+
+func (s *generalListState) appendItems(raw string) {
+	for _, item := range strings.Split(raw, ",") {
+		v := strings.TrimSpace(item)
+		if v != "" && !s.seen[v] {
+			s.seen[v] = true
+			s.items = append(s.items, v)
+		}
+	}
+}
+
+func parseListOperator(rhs string) (op, rest string) {
+	upper := strings.ToUpper(strings.TrimSpace(rhs))
+	switch {
+	case strings.HasPrefix(upper, "%APPEND%"):
+		return "append", strings.TrimSpace(strings.TrimSpace(rhs)[len("%APPEND%"):])
+	case strings.HasPrefix(upper, "%INSERT%"):
+		return "insert", strings.TrimSpace(strings.TrimSpace(rhs)[len("%INSERT%"):])
+	default:
+		return "scalar", rhs
+	}
+}
+
+func normalizeCommaSpacing(rhs string) string {
+	fields, _ := splitTopLevelComma(rhs)
+	out := make([]string, 0, len(fields))
+	for _, field := range fields {
+		t := strings.TrimSpace(field)
+		if t != "" {
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
 func processMapLocalLine(line, sourceURL string) (string, bool) {
-	// Surge [Map Local] uses space-separated key=value attributes (and occasionally commas).
-	// Try comma-aware first only if "data-file=" appears after a comma; otherwise scan tokens.
-	unresolved := false
-	lower := strings.ToLower(line)
-	idx := strings.Index(lower, "data-file=")
-	if idx < 0 {
+	// Scan line directly using ASCII case-insensitive matching so Unicode characters
+	// whose lowercase UTF-8 byte length differs cannot shift byte indices or panic.
+	const target = "data-file"
+	for i := 0; i+len(target) <= len(line); i++ {
+		if i > 0 {
+			prev := line[i-1]
+			if prev != ' ' && prev != '\t' && prev != ',' {
+				continue
+			}
+		}
+		if !strings.EqualFold(line[i:i+len(target)], target) {
+			continue
+		}
+		j := i + len(target)
+		for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+			j++
+		}
+		if j >= len(line) || line[j] != '=' {
+			continue
+		}
+		j++
+		for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+			j++
+		}
+		valStart := j
+		valEnd := valStart
+		if valStart < len(line) && (line[valStart] == '"' || line[valStart] == '\'') {
+			q := line[valStart]
+			valEnd = valStart + 1
+			for valEnd < len(line) && line[valEnd] != q {
+				valEnd++
+			}
+			if valEnd < len(line) {
+				valEnd++
+			}
+		} else {
+			for valEnd < len(line) && line[valEnd] != ' ' && line[valEnd] != '\t' && line[valEnd] != ',' {
+				valEnd++
+			}
+		}
+		rawVal := line[valStart:valEnd]
+		unquoted, quote := unquoteWithChar(rawVal)
+		resolved, isRel, ok := resolveAttributeURL(sourceURL, unquoted)
+		if isRel && !ok {
+			return line, true
+		}
+		if isRel && ok {
+			newVal := resolved
+			if quote != 0 {
+				newVal = string(quote) + resolved + string(quote)
+			}
+			return line[:valStart] + newVal + line[valEnd:], false
+		}
 		return line, false
-	}
-	// Ensure data-file= starts at beginning or after whitespace/comma.
-	if idx > 0 {
-		prev := line[idx-1]
-		if prev != ' ' && prev != '\t' && prev != ',' {
-			return line, false
-		}
-	}
-	valStart := idx + len("data-file=")
-	valEnd := valStart
-	if valStart < len(line) && (line[valStart] == '"' || line[valStart] == '\'') {
-		q := line[valStart]
-		valEnd = valStart + 1
-		for valEnd < len(line) && line[valEnd] != q {
-			valEnd++
-		}
-		if valEnd < len(line) {
-			valEnd++
-		}
-	} else {
-		for valEnd < len(line) && line[valEnd] != ' ' && line[valEnd] != '\t' && line[valEnd] != ',' {
-			valEnd++
-		}
-	}
-	rawVal := line[valStart:valEnd]
-	unquoted, quote := unquoteWithChar(rawVal)
-	resolved, isRel, ok := resolveAttributeURL(sourceURL, unquoted)
-	if isRel && !ok {
-		unresolved = true
-		return line, unresolved
-	}
-	if isRel && ok {
-		newVal := resolved
-		if quote != 0 {
-			newVal = string(quote) + resolved + string(quote)
-		}
-		return line[:valStart] + newVal + line[valEnd:], false
 	}
 	return line, false
 }
@@ -1080,9 +1205,12 @@ func stripInlineComment(line string) string {
 			continue
 		}
 		if ch == '/' && i+1 < len(line) && line[i+1] == '/' {
-			if i == 0 || line[i-1] != ':' {
+			if i == 0 || line[i-1] == ' ' || line[i-1] == '\t' {
 				return line[:i]
 			}
+		}
+		if ch == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+			return line[:i]
 		}
 	}
 	return line
@@ -1125,6 +1253,9 @@ func patternMatchKey(section, line string) string {
 	fields := strings.Fields(stripInlineComment(line))
 	if len(fields) == 0 {
 		return ""
+	}
+	if (section == "Header Rewrite" || section == "Body Rewrite") && len(fields) >= 2 {
+		return section + "|" + strings.ToLower(fields[0]) + "|" + fields[1]
 	}
 	return section + "|" + fields[0]
 }

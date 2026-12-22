@@ -57,7 +57,9 @@ func registerSessionRoutes(api *gin.RouterGroup, opts Options) {
 				secs = 1
 			}
 			c.Header("Retry-After", strconv.Itoa(secs))
-			_ = opts.Auth.RecordAudit(c.Request.Context(), "anonymous", "session.rate_limited", "session", "login", "管理员会话", "blocked", "登录失败次数过多，已暂时限流")
+			if opts.LoginLimiter.ShouldAuditBlock(clientIP) {
+				_ = opts.Auth.RecordAudit(c.Request.Context(), "anonymous", "session.rate_limited", "session", "login", "管理员会话", "blocked", "登录失败次数过多，已暂时限流")
+			}
 			writeError(c, http.StatusTooManyRequests, "RATE_LIMITED", "登录尝试过于频繁，请稍后再试")
 			return
 		}
@@ -108,14 +110,24 @@ func registerSessionRoutes(api *gin.RouterGroup, opts Options) {
 	})
 }
 
-func secureRequest(c *gin.Context, opts Options) bool {
+func requestIsHTTPS(c *gin.Context) bool {
 	if c.Request.TLS != nil {
 		return true
 	}
-	if strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
-		return true
+	remoteIP := c.RemoteIP()
+	// Trust X-Forwarded-Proto only from loopback/local proxies (or standard test peer).
+	if remoteIP == "127.0.0.1" || remoteIP == "::1" || remoteIP == "" {
+		first := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0])
+		if strings.EqualFold(first, "https") {
+			return true
+		}
 	}
 	return false
+}
+
+func secureRequest(c *gin.Context, opts Options) bool {
+	_ = opts
+	return requestIsHTTPS(c)
 }
 
 func setSessionCookie(c *gin.Context, token string, expires time.Time, opts Options) {
@@ -397,6 +409,16 @@ func registerReleaseRoutes(api *gin.RouterGroup, svc *release.Service, authSvc *
 		if !decodeStrictJSON(c, &body) {
 			return
 		}
+		if body.AutoPublishPolicy != nil && *body.AutoPublishPolicy == "safe" {
+			if kind, _ := c.Get(authKindKey); kind == "api" {
+				tokScopes, _ := c.Get(tokenScopesKey)
+				cast, _ := tokScopes.([]string)
+				if !containsScope(cast, string(auth.ScopePublish)) {
+					writeError(c, http.StatusForbidden, "FORBIDDEN", "API token is missing required scope: "+string(auth.ScopePublish))
+					return
+				}
+			}
+		}
 		item, err := svc.UpdateSubscription(c.Request.Context(), actorFromContext(c), c.Param("id"), body.Name, body.Platform, body.CoreVersion, body.AutoPublishPolicy)
 		if err != nil {
 			writeServiceError(c, err)
@@ -626,10 +648,20 @@ func registerReleaseRoutes(api *gin.RouterGroup, svc *release.Service, authSvc *
 			writeError(c, http.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "authentication service is not configured")
 			return
 		}
+		if kind, _ := c.Get(authKindKey); kind == "api" {
+			tokScopes, _ := c.Get(tokenScopesKey)
+			cast, _ := tokScopes.([]string)
+			for _, requested := range body.Scopes {
+				if !containsScope(cast, strings.TrimSpace(requested)) {
+					writeError(c, http.StatusForbidden, "FORBIDDEN", "API token cannot grant scope it does not possess: "+strings.TrimSpace(requested))
+					return
+				}
+			}
+		}
 		rec, secret, err := authSvc.CreateAPIToken(c.Request.Context(), actorFromContext(c), body.Name, body.Scopes, body.ExpiresInDays)
 		if err != nil {
 			switch {
-			case errors.Is(err, auth.ErrInvalidTokenName), errors.Is(err, auth.ErrInvalidTokenScopes):
+			case errors.Is(err, auth.ErrInvalidTokenName), errors.Is(err, auth.ErrInvalidTokenScopes), errors.Is(err, auth.ErrInvalidTokenExpiry):
 				writeError(c, http.StatusBadRequest, "INVALID_TOKEN_REQUEST", err.Error())
 			default:
 				writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create token")
@@ -767,6 +799,12 @@ func handleSubscriptionDownload(c *gin.Context, svc *release.Service) {
 		c.Status(http.StatusNotModified)
 		return
 	}
+	if c.Request.Method == http.MethodHead {
+		c.Header("Content-Type", "text/plain; charset=utf-8")
+		c.Header("Content-Length", strconv.Itoa(len(result.Artifact)))
+		c.Status(http.StatusOK)
+		return
+	}
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", result.Artifact)
 }
 
@@ -793,13 +831,25 @@ func handleScriptAssetDownload(c *gin.Context, svc *release.Service) {
 		c.Status(http.StatusNotModified)
 		return
 	}
+	if c.Request.Method == http.MethodHead {
+		c.Header("Content-Type", "application/javascript; charset=utf-8")
+		c.Header("Content-Length", strconv.Itoa(len(result.Artifact)))
+		c.Status(http.StatusOK)
+		return
+	}
 	c.Data(http.StatusOK, "application/javascript; charset=utf-8", result.Artifact)
 }
 
 func registerMCPRoutes(api *gin.RouterGroup, mcpSrv *mcp.Server) {
 	api.POST("/mcp", func(c *gin.Context) {
-		raw, err := io.ReadAll(io.LimitReader(c.Request.Body, 4*1024*1024))
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4*1024*1024)
+		raw, err := io.ReadAll(c.Request.Body)
 		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeError(c, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "MCP request body exceeds 4 MiB limit")
+				return
+			}
 			writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "failed to read MCP request body")
 			return
 		}

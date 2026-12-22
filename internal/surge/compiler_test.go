@@ -233,28 +233,31 @@ func diagCodeSet(diags []Diagnostic) map[string]bool {
 }
 
 func TestParseQuotedBraceAndMalformedArguments(t *testing.T) {
-	raw := "#!name=Args\n#!arguments=url:https://example.com:443/a,label:\"a,b\",zero:01,flag:false,empty:,req\n"
+	raw := "#!name=Args\n#!arguments=url:https://example.com:443/a,label:\"a,b\",pair:\"a\"\\,\"b\",zero:01,flag:false,empty:,req\n"
 	parsed := Parse(raw)
 	if len(parsed.InvalidArgumentDecls) != 0 {
 		t.Fatalf("unexpected invalid decls: %+v", parsed.InvalidArgumentDecls)
 	}
-	if len(parsed.ArgumentDefs) != 6 {
-		t.Fatalf("argument defs count = %d, want 6: %+v", len(parsed.ArgumentDefs), parsed.ArgumentDefs)
+	if len(parsed.ArgumentDefs) != 7 {
+		t.Fatalf("argument defs count = %d, want 7: %+v", len(parsed.ArgumentDefs), parsed.ArgumentDefs)
 	}
 	if *parsed.ArgumentDefs[0].DefaultValue != "https://example.com:443/a" {
 		t.Errorf("url default = %q", *parsed.ArgumentDefs[0].DefaultValue)
 	}
-	if *parsed.ArgumentDefs[1].DefaultValue != `"a,b"` {
-		t.Errorf("label default = %q", *parsed.ArgumentDefs[1].DefaultValue)
+	if *parsed.ArgumentDefs[1].DefaultValue != "a,b" {
+		t.Errorf("label default = %q, want %q", *parsed.ArgumentDefs[1].DefaultValue, "a,b")
 	}
-	if *parsed.ArgumentDefs[2].DefaultValue != "01" || *parsed.ArgumentDefs[3].DefaultValue != "false" {
-		t.Errorf("zero/flag defaults = %q / %q", *parsed.ArgumentDefs[2].DefaultValue, *parsed.ArgumentDefs[3].DefaultValue)
+	if *parsed.ArgumentDefs[2].DefaultValue != `"a"\,"b"` {
+		t.Errorf("pair default = %q, want %q", *parsed.ArgumentDefs[2].DefaultValue, `"a"\,"b"`)
 	}
-	if !parsed.ArgumentDefs[4].HasDefault || *parsed.ArgumentDefs[4].DefaultValue != "" {
-		t.Errorf("empty default = %+v", parsed.ArgumentDefs[4])
+	if *parsed.ArgumentDefs[3].DefaultValue != "01" || *parsed.ArgumentDefs[4].DefaultValue != "false" {
+		t.Errorf("zero/flag defaults = %q / %q", *parsed.ArgumentDefs[3].DefaultValue, *parsed.ArgumentDefs[4].DefaultValue)
 	}
-	if parsed.ArgumentDefs[5].HasDefault || parsed.ArgumentDefs[5].DefaultValue != nil {
-		t.Errorf("req should have no default = %+v", parsed.ArgumentDefs[5])
+	if !parsed.ArgumentDefs[5].HasDefault || *parsed.ArgumentDefs[5].DefaultValue != "" {
+		t.Errorf("empty default = %+v", parsed.ArgumentDefs[5])
+	}
+	if parsed.ArgumentDefs[6].HasDefault || parsed.ArgumentDefs[6].DefaultValue != nil {
+		t.Errorf("req should have no default = %+v", parsed.ArgumentDefs[6])
 	}
 
 	for _, bad := range []string{
@@ -468,5 +471,127 @@ func TestMITMStrictnessCertVerifyAndRenderInjection(t *testing.T) {
 	})
 	if !diagCodeSet(resInject.Diagnostics)[diagRenderStructureInvalid] {
 		t.Fatalf("expected RENDER_STRUCTURE_INVALID on section injection: %+v", resInject.Diagnostics)
+	}
+}
+
+func TestCompilerHardeningRegressions(t *testing.T) {
+	// [General] %APPEND% merge.
+	resGen, _ := Compile(CompileRequest{
+		SubscriptionName: "Gen",
+		Modules: []ModuleInput{
+			{InstanceID: "a", Alias: "A", Enabled: true, Raw: []byte("#!name=A\n[General]\nskip-proxy = %APPEND% a.local, b.local\n")},
+			{InstanceID: "b", Alias: "B", Enabled: true, Raw: []byte("#!name=B\n[General]\nskip-proxy = %APPEND% b.local, c.local\n")},
+		},
+	})
+	if resGen.HasBlockingErrors() || !bytes.Contains(resGen.Output, []byte("skip-proxy = %APPEND% a.local, b.local, c.local")) {
+		t.Fatalf("General append merge failed: %s diags=%+v", resGen.Output, resGen.Diagnostics)
+	}
+
+	// [Header Rewrite] & [Body Rewrite] distinct patterns must not emit false MATCH_OVERLAP.
+	resRW, _ := Compile(CompileRequest{
+		SubscriptionName: "RW",
+		Modules: []ModuleInput{
+			{InstanceID: "a", Alias: "A", Enabled: true, Raw: []byte("#!name=A\n[Header Rewrite]\nhttp-request ^https://a\\.com/1 header-del X-A\nhttp-request ^https://a\\.com/2 header-del X-B\n[Body Rewrite]\nhttp-response ^https://b\\.com/1 foo bar\nhttp-response ^https://b\\.com/2 baz qux\n")},
+		},
+	})
+	for _, d := range resRW.Diagnostics {
+		if d.Code == diagMatchOverlap {
+			t.Fatalf("unexpected false MATCH_OVERLAP: %+v", d)
+		}
+	}
+
+	// [Rule] regex {1,3} quantifier must not break policy extraction.
+	resQuant, _ := Compile(CompileRequest{
+		SubscriptionName: "Quant",
+		KnownPolicies:    []string{"DIRECT"},
+		Modules: []ModuleInput{
+			{InstanceID: "a", Alias: "A", Enabled: true, Raw: []byte("#!name=A\n[Rule]\nURL-REGEX,^https://example\\.com/[0-9]{1,3}/,DIRECT\n")},
+		},
+	})
+	for _, d := range resQuant.Diagnostics {
+		if d.Code == diagUnknownPolicy {
+			t.Fatalf("regex quantifier broke policy extraction: %+v", d)
+		}
+	}
+
+	// Apostrophes and escaped brace in splitTopLevelComma.
+	parts, malformed := splitTopLevelComma(`a:it's ok,b:\{x,c:3`)
+	if malformed || len(parts) != 3 {
+		t.Fatalf("splitTopLevelComma apostrophe/escape = %v malformed=%v", parts, malformed)
+	}
+
+	// Unicode before data-file= in processMapLocalLine must not panic or corrupt output.
+	resMap, _ := Compile(CompileRequest{
+		SubscriptionName: "Map",
+		Modules: []ModuleInput{
+			{InstanceID: "a", Alias: "A", Enabled: true, SourceURL: "https://cdn.example.com/mod.sgmodule", Raw: []byte("#!name=A\n[Map Local]\n^https://示例\\.example\\.com/a data-type=text data-file = sub/file.json\n")},
+		},
+	})
+	if !bytes.Contains(resMap.Output, []byte("data-file = https://cdn.example.com/sub/file.json")) {
+		t.Fatalf("Unicode Map Local resolution failed: %s diags=%+v", resMap.Output, resMap.Diagnostics)
+	}
+
+	// [MITM] non-hostname key conflict emits MITM_CONFLICT.
+	resMITMConflict, _ := Compile(CompileRequest{
+		SubscriptionName: "MC",
+		Modules: []ModuleInput{
+			{InstanceID: "a", Alias: "A", Enabled: true, Raw: []byte("#!name=A\n[MITM]\nh2 = true\n")},
+			{InstanceID: "b", Alias: "B", Enabled: true, Raw: []byte("#!name=B\n[MITM]\nH2 = false\n")},
+		},
+	})
+	if !diagCodeSet(resMITMConflict.Diagnostics)[diagMITMConflict] {
+		t.Fatalf("expected MITM_CONFLICT, got %+v", resMITMConflict.Diagnostics)
+	}
+
+	// replace override allows [a-z] fragment when matchType != exact.
+	resRep, _ := Compile(CompileRequest{
+		SubscriptionName: "Rep",
+		Modules: []ModuleInput{
+			{InstanceID: "a", Alias: "A", Enabled: true, Raw: []byte("#!name=A\n[Rule]\nDOMAIN,old.example.com,DIRECT\n")},
+		},
+		Overrides: []OverrideRule{
+			{ID: "r1", Enabled: true, Section: "Rule", Action: "replace", MatchType: "contains", Match: "old", Value: "new"},
+		},
+	})
+	if resRep.HasBlockingErrors() || !bytes.Contains(resRep.Output, []byte("DOMAIN,new.example.com,DIRECT")) {
+		t.Fatalf("substring replace failed: %s diags=%+v", resRep.Output, resRep.Diagnostics)
+	}
+
+	// DISABLE_CERT_VERIFY cleared when remove override strips skip-server-cert-verify.
+	resClearRisk, _ := Compile(CompileRequest{
+		SubscriptionName: "CR",
+		Modules: []ModuleInput{
+			{InstanceID: "a", Alias: "A", Enabled: true, Raw: []byte("#!name=A\n[MITM]\nskip-server-cert-verify = true\nhostname = %APPEND% a.com\n")},
+		},
+		Overrides: []OverrideRule{
+			{ID: "r2", Enabled: true, Section: "MITM", Action: "remove", MatchType: "contains", Match: "skip-server-cert-verify"},
+		},
+	})
+	for _, r := range resClearRisk.Risks {
+		if r.Code == "DISABLE_CERT_VERIFY" {
+			t.Fatalf("expected DISABLE_CERT_VERIFY cleared after remove override, got %+v", resClearRisk.Risks)
+		}
+	}
+
+	// #!requirement Kleene 3-valued OR short-circuit: known-true || unknown CORE_VERSION passes.
+	resReq, _ := Compile(CompileRequest{
+		SubscriptionName: "Req",
+		Platform:         "ios",
+		CoreVersion:      "",
+		Modules: []ModuleInput{
+			{InstanceID: "a", Alias: "A", Enabled: true, Raw: []byte("#!name=A\n#!requirement=SYSTEM == \"ios\" || CORE_VERSION >= 2200\n[Rule]\nDOMAIN,a.com,DIRECT\n")},
+		},
+	})
+	if resReq.HasBlockingErrors() {
+		t.Fatalf("expected 3-valued OR short-circuit to pass, got %+v", resReq.Diagnostics)
+	}
+
+	// Subscription name containing newline emits INVALID_SUBSCRIPTION_NAME.
+	resName, _ := Compile(CompileRequest{
+		SubscriptionName: "Bad\n#!system=ios",
+		Modules:          []ModuleInput{{InstanceID: "a", Alias: "A", Enabled: true, Raw: []byte("#!name=A\n[Rule]\nDOMAIN,a.com,DIRECT\n")}},
+	})
+	if !diagCodeSet(resName.Diagnostics)[diagInvalidSubName] {
+		t.Fatalf("expected INVALID_SUBSCRIPTION_NAME, got %+v", resName.Diagnostics)
 	}
 }

@@ -23,10 +23,11 @@
 
 | 作用域 | 允许的操作 |
 |---|---|
-| `read` | 所有 `GET` 接口、以及 `POST /api/v1/mcp` 入口（具体 MCP 工具在服务端二次鉴权） |
-| `write_draft` | 模块导入/修改/归档/检查更新/改参、订阅创建/修改/成员编排/本地覆写/脚本锁定/预览、策略名/通知/令牌/无人值守写操作 |
-| `publish` | `POST /api/v1/subscriptions/{id}/releases` 与 MCP `publish` 工具 |
+| `read` | 所有 `GET` / `HEAD` 接口；`POST /api/v1/mcp` 入口允许任意有效 API 令牌（具体 MCP 工具在服务端二次鉴权） |
+| `write_draft` | 模块导入/修改/归档/检查更新/改参、订阅创建/修改（将 `autoPublishPolicy` 设为 `safe` 额外需要 `publish`）/成员编排/本地覆写/脚本锁定/预览、常用策略名更新 |
+| `publish` | `POST /api/v1/subscriptions/{id}/releases`、固定版本（`.../pin`）、轮换下载令牌（`.../token/rotate`）、将订阅策略设为 `safe`、`PUT /api/v1/notifications`、`POST /api/v1/notifications/test`、`PUT /api/v1/unattended`、`POST /api/v1/unattended/runs` 与 MCP `publish` 工具 |
 | `rollback` | `POST /api/v1/subscriptions/{id}/rollback` 与 MCP `rollback` 工具 |
+| 全部 4 项作用域 | `POST /api/v1/tokens` 与 `POST /api/v1/tokens/{id}/revoke`（且令牌不能签发超出自身权限的作用域） |
 
 ### 1.4 订阅与脚本下载鉴权
 
@@ -75,7 +76,7 @@
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/v1/modules` | 列表查询（支持 `q`、`kind`、`enabled`、`has_update`、`limit`、`offset`） |
-| `POST /api/v1/modules` | 导入模块（支持 URL、批量 URL、文本、上传文件） |
+| `POST /api/v1/modules` | 导入模块（支持 `mode: "batch_urls"` 批量 URL、`mode: "clone_source"` 克隆实例，以及文本/上传文件导入） |
 | `POST /api/v1/modules/updates/check-all` | 并发检查全部 URL 模块上游更新（返回失败统计 `failed`） |
 | `GET /api/v1/modules/{id}` | 获取模块详情（敏感参数已脱敏） |
 | `PATCH /api/v1/modules/{id}` | 更新别名或启用状态 |
@@ -149,8 +150,9 @@ curl -sS -X POST \
 curl -sS -X POST \
   -H "Authorization: Bearer $MODORA_API_TOKEN" \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: pub-001" \
   -d '{
-    "previewId": "prv_xxx",
+    "previewId": "prev_xxx",
     "expectedInputDigest": "sha256...",
     "expectedArtifactDigest": "sha256...",
     "confirmedRiskIds": []

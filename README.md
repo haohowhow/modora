@@ -81,9 +81,13 @@ flowchart LR
 ### 1. Docker Compose 生产部署（推荐）
 
 ```bash
-umask 077
-mkdir -p secrets
-if [ ! -e secrets/master.key ]; then openssl rand -hex 32 > secrets/master.key; fi
+mkdir -m 0700 -p secrets
+if [ ! -e secrets/master.key ]; then
+  openssl rand -hex 32 > secrets/master.key
+fi
+chmod 0644 secrets/master.key
+# 说明：父目录 secrets/ 权限为 0700 可防止宿主机其他用户读取，
+# 密钥文件设 0644 可确保容器内 UID 10001 在标准与 Rootless Docker 下均可读取。
 cp .env.example .env
 # 编辑 .env，设置 MODORA_VERSION（如 0.1.0）和 MODORA_PUBLIC_URL（如 https://modora.your-domain.com）
 
@@ -138,7 +142,7 @@ export MODORA_PUBLIC_URL="https://modora.example.com"
 |---|---|---|
 | `MODORA_LISTEN` | `127.0.0.1:8765` | HTTP 监听地址（容器内通常设为 `0.0.0.0:8765`） |
 | `MODORA_DB` | `data/modora.db` | SQLite 数据库文件路径（容器内为 `/data/modora.db`） |
-| `MODORA_PUBLIC_URL` | 空（回退为 `http://<listen>`） | 对外 HTTPS 根地址，用于生成订阅链接和锁定脚本地址 |
+| `MODORA_PUBLIC_URL` | 空（回退为 `http://<listen>`） | 对外根地址，用于生成订阅链接和锁定脚本地址（**非空时必须为纯 `https://` Origin，不得含路径、查询串或凭证**） |
 | `MODORA_KEY_FILE` | 空（仅开发用临时密钥） | 主加密密钥文件路径（至少 32 字节原始数据或 64 位十六进制字符）；未配置时每次重启随机生成临时密钥，数据无法跨重启解密 |
 | `MODORA_CHECK_INTERVAL` | `6h` | 无人值守巡检与上游检查间隔（Go 正时长格式，如 `30m`、`6h`） |
 | `MODORA_RETAIN_RELEASES` | `30` | 每个订阅默认保留的历史发布版本数（整数 `>= 1`；当前线上、已固定和回滚引用的版本始终保留） |

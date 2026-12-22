@@ -45,7 +45,7 @@ const activeTab = ref<SystemTab>('unattended')
 const togglingUnattended = ref(false)
 const triggeringRun = ref(false)
 const runDetail = ref<UnattendedRunDetail | null>(null)
-const runDetailLoading = ref(false)
+const loadingRunId = ref<string | null>(null)
 
 // Notifications state
 const notifEnabled = ref(false)
@@ -131,6 +131,11 @@ const scopeLabelMap: Record<ApiTokenScope, string> = {
   rollback: '恢复旧版',
 }
 
+const mcpPublicUrl =
+  typeof window !== 'undefined' && window.location.protocol === 'https:'
+    ? window.location.origin
+    : 'https://modora.example.com'
+
 const mcpConfigSnippet = `{
   "mcpServers": {
     "modora": {
@@ -139,12 +144,24 @@ const mcpConfigSnippet = `{
       "env": {
         "MODORA_DB": "/data/modora.db",
         "MODORA_KEY_FILE": "/run/secrets/modora_key",
-        "MODORA_PUBLIC_URL": "${typeof window !== 'undefined' ? window.location.origin : 'https://modora.example.com'}",
+        "MODORA_PUBLIC_URL": "${mcpPublicUrl}",
         "MODORA_API_TOKEN": "mod_tok_替换为你的密钥"
       }
     }
   }
 }`
+
+function formatInterval(seconds: number): string {
+  if (seconds < 60) return `${seconds} 秒`
+  if (seconds % 3600 === 0) return `${seconds / 3600} 小时`
+  return `${Math.round(seconds / 60)} 分钟`
+}
+
+function isTokenExpired(expiresAt: string | null): boolean {
+  if (!expiresAt) return false
+  const ms = Date.parse(expiresAt)
+  return !Number.isNaN(ms) && ms <= Date.now()
+}
 
 async function handleToggleUnattended(enabled: boolean) {
   togglingUnattended.value = true
@@ -171,13 +188,15 @@ async function handleTriggerRun() {
 }
 
 async function openRunDetail(run: UnattendedRun) {
-  runDetailLoading.value = true
+  loadingRunId.value = run.id
   try {
     runDetail.value = await store.getUnattendedRun(run.id)
   } catch (err) {
     message.error(err instanceof Error ? err.message : String(err))
   } finally {
-    runDetailLoading.value = false
+    if (loadingRunId.value === run.id) {
+      loadingRunId.value = null
+    }
   }
 }
 
@@ -291,7 +310,11 @@ async function handleRevokeToken(id: string, name: string) {
 
 async function copyMcpConfig() {
   const ok = await copyTextToClipboard(mcpConfigSnippet)
-  if (ok) message.success('已复制 MCP 配置示例')
+  if (ok) {
+    message.success('已复制 MCP 配置示例')
+  } else {
+    message.warning('自动复制失败，请手动选中上方配置复制')
+  }
 }
 
 async function handleProbeMeta() {
@@ -375,7 +398,7 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
                 </NDescriptionsItem>
                 <NDescriptionsItem label="巡检周期">
                   <span class="mono">
-                    {{ store.unattendedStatus.value ? `${Math.round(store.unattendedStatus.value.interval_seconds / 60)} 分钟` : '-' }}
+                    {{ store.unattendedStatus.value ? formatInterval(store.unattendedStatus.value.interval_seconds) : '-' }}
                   </span>
                 </NDescriptionsItem>
                 <NDescriptionsItem label="运行中">
@@ -412,7 +435,7 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
                     发布 {{ run.published_count }} · 暂停 {{ run.paused_count }} · 跳过 {{ run.skipped_count }} · 失败 {{ run.failed_count }} · 无变化 {{ run.noop_count }}
                   </div>
                 </div>
-                <NButton size="tiny" secondary :loading="runDetailLoading" @click="openRunDetail(run)">
+                <NButton size="tiny" secondary :loading="loadingRunId === run.id" @click="openRunDetail(run)">
                   查看决策详情
                 </NButton>
               </div>
@@ -584,6 +607,7 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
                   <NText strong>{{ tok.name }}</NText>
                   <NTag size="tiny" :bordered="false" class="mono">{{ tok.mask }}</NTag>
                   <NTag v-if="tok.revokedAt" size="tiny" type="error">已停用</NTag>
+                  <NTag v-else-if="isTokenExpired(tok.expiresAt)" size="tiny" type="warning">已过期</NTag>
                   <NTag v-else size="tiny" type="success">使用中</NTag>
                 </NSpace>
                 <NSpace :size="6" style="margin-top: 6px" wrap>
@@ -593,11 +617,17 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
                   <NText depth="3" style="font-size: 12px">
                     创建于 {{ formatLocalTime(tok.createdAt) }}
                   </NText>
+                  <NText v-if="tok.expiresAt" depth="3" style="font-size: 12px">
+                    · 过期于 {{ formatLocalTime(tok.expiresAt) }}
+                  </NText>
+                  <NText v-if="tok.lastUsedAt" depth="3" style="font-size: 12px">
+                    · 最近使用 {{ formatLocalTime(tok.lastUsedAt) }}
+                  </NText>
                 </NSpace>
               </div>
 
               <NButton
-                v-if="!tok.revokedAt"
+                v-if="!tok.revokedAt && !isTokenExpired(tok.expiresAt)"
                 size="small"
                 type="error"
                 secondary
@@ -642,6 +672,10 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
             style="max-width: 340px"
           />
 
+          <NAlert v-if="store.auditEvents.value.length >= 200" type="info" :show-icon="false">
+            当前页面展示最近 200 条操作记录；如需检索更早日志，请使用 CLI：<code>modora audit list --offset 200</code>。
+          </NAlert>
+
           <div class="modora-surface-card" style="overflow: hidden">
             <NEmpty
               v-if="filteredAudits.length === 0"
@@ -663,12 +697,21 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
               "
             >
               <div>
-                <NSpace align="center" :size="6">
+                <NSpace align="center" :size="6" wrap>
                   <NText strong>{{ evt.targetLabel }}</NText>
                   <NTag size="tiny" :bordered="false" class="mono">{{ evt.action }}</NTag>
+                  <NTag v-if="evt.outcome" size="tiny" :type="evt.outcome === 'success' ? 'success' : evt.outcome === 'error' ? 'error' : 'warning'">
+                    {{ evt.outcome }}
+                  </NTag>
+                  <NText v-if="evt.actor" depth="3" style="font-size: 11.5px">
+                    操作人：{{ evt.actor }}
+                  </NText>
                 </NSpace>
                 <div style="margin-top: 3px; color: var(--modora-text-muted)">
                   {{ evt.detail }}
+                </div>
+                <div v-if="evt.requestId" class="mono" style="margin-top: 2px; font-size: 11px; color: var(--modora-text-subtle)">
+                  request_id: {{ evt.requestId }}
                 </div>
               </div>
               <NText depth="3" class="mono" style="font-size: 11.5px">
@@ -825,6 +868,7 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
       :title="tokenReveal.title"
       :secret-value="tokenReveal.value"
       :description="tokenReveal.desc"
+      kind="token"
     />
   </NSpace>
 </template>

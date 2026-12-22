@@ -32,6 +32,7 @@ var (
 	ErrTokenNotFound       = errors.New("api token not found")
 	ErrInvalidTokenName    = errors.New("token name is required")
 	ErrInvalidTokenScopes  = errors.New("at least one valid scope is required")
+	ErrInvalidTokenExpiry  = errors.New("expiresInDays must be between 1 and 3650")
 )
 
 // TokenRecord is the public representation of an API token (never the secret).
@@ -155,6 +156,9 @@ func (s *Service) InitAdmin(ctx context.Context, username, password string) erro
 	}
 	if len(password) < 8 {
 		return errors.New("admin password must be at least 8 characters")
+	}
+	if len([]byte(password)) > 72 {
+		return errors.New("admin password must be at most 72 bytes")
 	}
 	exists, err := s.AdminExists(ctx)
 	if err != nil {
@@ -292,7 +296,10 @@ func (s *Service) CreateAPIToken(ctx context.Context, actor, name string, scopes
 	}
 	now := s.now()
 	var expiresArg any
-	if expiresInDays != nil && *expiresInDays > 0 {
+	if expiresInDays != nil {
+		if *expiresInDays <= 0 || *expiresInDays > 3650 {
+			return TokenRecord{}, "", ErrInvalidTokenExpiry
+		}
 		expiresArg = formatTime(now.Add(time.Duration(*expiresInDays) * 24 * time.Hour))
 	}
 	scopesJSON, _ := json.Marshal(deduped)
@@ -397,10 +404,10 @@ func (s *Service) VerifyAPIToken(ctx context.Context, rawToken string) (TokenInf
 	}
 	var info TokenInfo
 	var scopesJSON string
-	var expiresAt, revokedAt sql.NullString
+	var expiresAt, revokedAt, lastUsedAt sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, name, scopes_json, expires_at, revoked_at
-FROM tokens WHERE token_hash = ? AND kind = 'api'`, HashToken(rawToken)).Scan(&info.ID, &info.Name, &scopesJSON, &expiresAt, &revokedAt)
+SELECT id, name, scopes_json, expires_at, revoked_at, last_used_at
+FROM tokens WHERE token_hash = ? AND kind = 'api'`, HashToken(rawToken)).Scan(&info.ID, &info.Name, &scopesJSON, &expiresAt, &revokedAt, &lastUsedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TokenInfo{}, false, nil
 	}
@@ -410,15 +417,24 @@ FROM tokens WHERE token_hash = ? AND kind = 'api'`, HashToken(rawToken)).Scan(&i
 	if revokedAt.Valid {
 		return TokenInfo{}, false, nil
 	}
+	now := s.now()
 	if expiresAt.Valid {
 		exp, err := parseDBTime(expiresAt.String)
-		if err != nil || !exp.After(s.now()) {
+		if err != nil || !exp.After(now) {
 			return TokenInfo{}, false, nil
 		}
 	}
 	info.Scopes = []string{}
 	_ = json.Unmarshal([]byte(scopesJSON), &info.Scopes)
-	_, _ = s.db.ExecContext(ctx, `UPDATE tokens SET last_used_at = ? WHERE id = ?`, formatTime(s.now()), info.ID)
+	shouldTouch := !lastUsedAt.Valid || lastUsedAt.String == ""
+	if !shouldTouch {
+		if prev, err := parseDBTime(lastUsedAt.String); err != nil || now.Sub(prev) >= time.Minute {
+			shouldTouch = true
+		}
+	}
+	if shouldTouch {
+		_, _ = s.db.ExecContext(ctx, `UPDATE tokens SET last_used_at = ? WHERE id = ?`, formatTime(now), info.ID)
+	}
 	return info, true, nil
 }
 

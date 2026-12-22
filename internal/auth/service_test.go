@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,5 +152,34 @@ func TestCSRFAndLoginRateLimiter(t *testing.T) {
 	now = now.Add(61 * time.Second)
 	if ok, _ := limiter.Allow("9.9.9.9"); !ok {
 		t.Fatal("expected allowed after window elapsed")
+	}
+}
+
+func TestAuthBoundsAndAuditDebounce(t *testing.T) {
+	ctx := context.Background()
+	svc := newAuthTestService(t)
+
+	if err := svc.InitAdmin(ctx, "", strings.Repeat("a", 73)); err == nil {
+		t.Fatal("expected InitAdmin to reject >72-byte password")
+	}
+	for _, badDays := range []int{0, -1, 3651} {
+		days := badDays
+		if _, _, err := svc.CreateAPIToken(ctx, "admin", "bad-exp", []string{"read"}, &days); !errors.Is(err, ErrInvalidTokenExpiry) {
+			t.Fatalf("CreateAPIToken(expiresInDays=%d) err = %v, want ErrInvalidTokenExpiry", badDays, err)
+		}
+	}
+
+	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	limiter := NewLoginRateLimiter(1, 10, time.Minute, func() time.Time { return now })
+	limiter.RecordFailure("2.2.2.2")
+	if !limiter.ShouldAuditBlock("2.2.2.2") {
+		t.Fatal("expected first ShouldAuditBlock to return true")
+	}
+	if limiter.ShouldAuditBlock("2.2.2.2") {
+		t.Fatal("expected duplicate ShouldAuditBlock within window to return false")
+	}
+	now = now.Add(61 * time.Second)
+	if !limiter.ShouldAuditBlock("2.2.2.2") {
+		t.Fatal("expected ShouldAuditBlock to return true after window elapsed")
 	}
 }

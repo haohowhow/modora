@@ -104,7 +104,7 @@ modora sub rollback <sub_id> <release_id>
 
 ### 系统与通用
 
-- `modora status` / `modora health` / `modora meta` — 查看后端健康、就绪检查与构建元数据
+- `modora status` / `modora health` / `modora meta` — 查看后端健康、就绪检查与构建元数据（`modora health` 在服务未就绪时以非零退出码返回；`--direct` 模式需同时指定 `--key-file` / `MODORA_KEY_FILE`）
 - `modora schema [resource]` — 输出完整或按资源过滤的 JSON 命令规范
 - `modora help [resource]` — 查看人类可读帮助
 - `modora api [METHOD] <PATH> [--data JSON | --file PATH | --stdin] [-H 'K: V'] [-q k=v] [-i]` — HTTP 模式下直接调用任意 REST API 端点
@@ -126,7 +126,7 @@ modora sub rollback <sub_id> <release_id>
 
 - `modora sub list [--q STR] [--limit N] [--offset N]`
 - `modora sub get <id>`
-- `modora sub create --name NAME --slug SLUG [--platform ios|macos|tvos] [--core-version VER] [--auto-publish manual|safe|off]`
+- `modora sub create --name NAME --slug SLUG [--platform ios|macos|tvos] [--core-version VER] [--auto-publish manual|safe|paused]`
 - `modora sub update <id> [--name NAME] [--platform P] [--core-version V] [--auto-publish POLICY]`
 - `modora sub rotate-token <id>`
 - `modora sub members <id>`
@@ -135,7 +135,7 @@ modora sub rollback <sub_id> <release_id>
 - `modora sub remove-member <sub-id> <module-id> [--if-match REV]`
 - `modora sub overrides <id>`
 - `modora sub set-overrides <id> --if-match REV (--json JSON | --file PATH | --stdin)`
-- `modora sub add-override <id> --section SEC --action append|remove|replace [--match-type exact|contains|regex] [--match STR] [--value STR] [--comment STR] [--if-match REV]`
+- `modora sub add-override <id> --section SEC --action append|remove|replace [--id ID] [--match-type exact|contains|regex] [--match STR] [--value STR] [--comment STR] [--enabled=BOOL | --disable] [--if-match REV]`
 - `modora sub remove-override <sub-id> <override-id> [--if-match REV]`
 - `modora sub scripts <id>`
 - `modora sub lock-script <id> (--all | --script-url URL [--name NAME])`

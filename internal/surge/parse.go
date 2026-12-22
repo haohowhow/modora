@@ -29,6 +29,7 @@ func splitTopLevelComma(s string) ([]string, bool) {
 	escaped := false
 	braceDepth := 0
 	malformed := false
+	atTokenStart := true
 	for _, r := range s {
 		if quote != 0 {
 			cur.WriteRune(r)
@@ -45,13 +46,25 @@ func splitTopLevelComma(s string) ([]string, bool) {
 			}
 			continue
 		}
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			atTokenStart = false
+			continue
+		}
 		switch {
-		case r == '"' || r == '\'':
+		case r == '\\':
+			escaped = true
+			cur.WriteRune(r)
+			atTokenStart = false
+		case r == '"' || (r == '\'' && atTokenStart):
 			quote = r
 			cur.WriteRune(r)
+			atTokenStart = false
 		case r == '{':
 			braceDepth++
 			cur.WriteRune(r)
+			atTokenStart = false
 		case r == '}':
 			if braceDepth == 0 {
 				malformed = true
@@ -59,11 +72,19 @@ func splitTopLevelComma(s string) ([]string, bool) {
 				braceDepth--
 			}
 			cur.WriteRune(r)
+			atTokenStart = false
 		case r == ',' && braceDepth == 0:
 			parts = append(parts, cur.String())
 			cur.Reset()
+			atTokenStart = true
+		case r == ':' || r == '=':
+			cur.WriteRune(r)
+			atTokenStart = true
+		case r == ' ' || r == '\t':
+			cur.WriteRune(r)
 		default:
 			cur.WriteRune(r)
+			atTokenStart = false
 		}
 	}
 	if quote != 0 || braceDepth != 0 {
@@ -73,13 +94,15 @@ func splitTopLevelComma(s string) ([]string, bool) {
 	return parts, malformed
 }
 
-// splitRuleFields splits a [Rule] line on top-level commas, respecting (...) and quotes.
+// splitRuleFields splits a [Rule] line on top-level commas, respecting (...), {...}, escapes, and quotes.
 func splitRuleFields(s string) []string {
 	var parts []string
 	var cur strings.Builder
 	var quote rune
 	escaped := false
 	parenDepth := 0
+	braceDepth := 0
+	atTokenStart := true
 	for _, r := range s {
 		if quote != 0 {
 			cur.WriteRune(r)
@@ -96,23 +119,50 @@ func splitRuleFields(s string) []string {
 			}
 			continue
 		}
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			atTokenStart = false
+			continue
+		}
 		switch {
-		case r == '"' || r == '\'':
+		case r == '\\':
+			escaped = true
+			cur.WriteRune(r)
+			atTokenStart = false
+		case r == '"' || (r == '\'' && atTokenStart):
 			quote = r
 			cur.WriteRune(r)
+			atTokenStart = false
 		case r == '(':
 			parenDepth++
 			cur.WriteRune(r)
+			atTokenStart = false
 		case r == ')':
 			if parenDepth > 0 {
 				parenDepth--
 			}
 			cur.WriteRune(r)
-		case r == ',' && parenDepth == 0:
+			atTokenStart = false
+		case r == '{':
+			braceDepth++
+			cur.WriteRune(r)
+			atTokenStart = false
+		case r == '}':
+			if braceDepth > 0 {
+				braceDepth--
+			}
+			cur.WriteRune(r)
+			atTokenStart = false
+		case r == ',' && parenDepth == 0 && braceDepth == 0:
 			parts = append(parts, cur.String())
 			cur.Reset()
+			atTokenStart = true
+		case r == ' ' || r == '\t':
+			cur.WriteRune(r)
 		default:
 			cur.WriteRune(r)
+			atTokenStart = false
 		}
 	}
 	parts = append(parts, cur.String())
@@ -188,7 +238,7 @@ func Parse(raw string) ParsedModule {
 						def := ArgumentDef{Name: name}
 						if colon >= 0 {
 							def.HasDefault = true
-							defaultValue := entry[colon+1:]
+							defaultValue := unquoteDefaultValue(entry[colon+1:])
 							def.DefaultValue = &defaultValue
 						}
 						if _, exists := argMap[name]; !exists {
@@ -262,6 +312,46 @@ func Parse(raw string) ParsedModule {
 		parsed.UpstreamName = "未命名模块"
 	}
 	return parsed
+}
+
+func unquoteDefaultValue(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 2 {
+		return raw
+	}
+	quote := trimmed[0]
+	if (quote != '"' && quote != '\'') || trimmed[len(trimmed)-1] != quote {
+		return raw
+	}
+	// Only unquote when the opening quote spans the entire value (does not close early).
+	var out strings.Builder
+	out.Grow(len(trimmed) - 2)
+	escaped := false
+	for i := 1; i < len(trimmed)-1; i++ {
+		ch := trimmed[i]
+		if escaped {
+			if ch == quote || ch == '\\' {
+				out.WriteByte(ch)
+			} else {
+				out.WriteByte('\\')
+				out.WriteByte(ch)
+			}
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == quote {
+			return raw
+		}
+		out.WriteByte(ch)
+	}
+	if escaped {
+		return raw
+	}
+	return out.String()
 }
 
 func isCommentLine(trimmed string) bool {

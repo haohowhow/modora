@@ -137,6 +137,14 @@ export function useModoraStore() {
     throw err
   }
 
+  async function withAuthGuard<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn()
+    } catch (err) {
+      handleAuthError(err)
+    }
+  }
+
   async function refreshAll(): Promise<void> {
     loading.value = true
     try {
@@ -220,83 +228,111 @@ export function useModoraStore() {
 
   async function login(password: string): Promise<void> {
     const res = await apiService.login(password)
-    authenticated.value = res.authenticated
+    if (!res.authenticated) {
+      authenticated.value = false
+      return
+    }
     await refreshAll()
   }
 
   async function logout(): Promise<void> {
-    await apiService.logout()
-    authenticated.value = false
-    if (apiService.mode === 'mock') {
-      auditEvents.value = await apiService.listAuditEvents()
-    } else {
-      clearProtectedState()
+    try {
+      await apiService.logout()
+    } finally {
+      authenticated.value = false
+      if (apiService.mode === 'mock') {
+        auditEvents.value = await apiService.listAuditEvents().catch(() => [])
+      } else {
+        clearProtectedState()
+      }
     }
   }
 
   async function importModulesFromUrls(urls: string[]) {
-    const results = await apiService.importModulesFromUrls(urls)
-    await refreshAll()
-    return results
+    return withAuthGuard(async () => {
+      const results = await apiService.importModulesFromUrls(urls)
+      await refreshAll()
+      return results
+    })
   }
 
   async function importModuleFromText(req: ImportTextRequest) {
-    const created = await apiService.importModuleFromText(req)
-    await refreshAll()
-    return created
+    return withAuthGuard(async () => {
+      const created = await apiService.importModuleFromText(req)
+      await refreshAll()
+      return created
+    })
   }
 
   async function updateModule(id: string, patch: { alias?: string; enabled?: boolean }) {
-    const updated = await apiService.updateModule(id, patch)
-    await refreshAll()
-    return updated
+    return withAuthGuard(async () => {
+      const updated = await apiService.updateModule(id, patch)
+      await refreshAll()
+      return updated
+    })
   }
 
   async function archiveModule(id: string) {
-    await apiService.archiveModule(id)
-    await refreshAll()
+    return withAuthGuard(async () => {
+      await apiService.archiveModule(id)
+      await refreshAll()
+    })
   }
 
   async function duplicateInstance(sourceModuleId: string, alias: string) {
-    const created = await apiService.duplicateInstance(sourceModuleId, alias)
-    await refreshAll()
-    return created
+    return withAuthGuard(async () => {
+      const created = await apiService.duplicateInstance(sourceModuleId, alias)
+      await refreshAll()
+      return created
+    })
   }
 
   async function checkModuleUpdates(id: string) {
-    const updated = await apiService.checkModuleUpdates(id)
-    await refreshAll()
-    return updated
+    return withAuthGuard(async () => {
+      const updated = await apiService.checkModuleUpdates(id)
+      await refreshAll()
+      return updated
+    })
   }
 
   async function checkAllUpdates() {
-    const res = await apiService.checkAllUpdates()
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.checkAllUpdates()
+      await refreshAll()
+      return res
+    })
   }
 
   async function acceptModuleCandidate(id: string) {
-    const updated = await apiService.acceptModuleCandidate(id)
-    await refreshAll()
-    return updated
+    return withAuthGuard(async () => {
+      const updated = await apiService.acceptModuleCandidate(id)
+      await refreshAll()
+      return updated
+    })
   }
 
   async function dismissModuleCandidate(id: string) {
-    const updated = await apiService.dismissModuleCandidate(id)
-    await refreshAll()
-    return updated
+    return withAuthGuard(async () => {
+      const updated = await apiService.dismissModuleCandidate(id)
+      await refreshAll()
+      return updated
+    })
   }
 
   async function patchModuleArguments(id: string, req: PatchModuleArgumentsRequest) {
-    const res = await apiService.patchModuleArguments(id, req)
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.patchModuleArguments(id, req)
+      await refreshAll()
+      return res
+    })
   }
 
   async function createSubscription(req: CreateSubscriptionRequest) {
-    const res = await apiService.createSubscription(req)
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.createSubscription(req)
+      await refreshAll()
+      return res
+    })
   }
 
   async function updateSubscription(
@@ -388,27 +424,24 @@ export function useModoraStore() {
   }
 
   async function updateNotificationConfig(req: UpdateNotificationConfigRequest) {
-    try {
+    return withAuthGuard(async () => {
       const res = await apiService.updateNotificationConfig(req)
       notificationConfig.value = res
+      auditEvents.value = await apiService.listAuditEvents().catch(() => auditEvents.value)
       return res
-    } catch (err) {
-      handleAuthError(err)
-    }
+    })
   }
 
   async function testNotification() {
-    try {
-      return await apiService.testNotification()
-    } catch (err) {
-      handleAuthError(err)
-    }
+    return withAuthGuard(() => apiService.testNotification())
   }
 
   async function rotateSubscriptionToken(id: string) {
-    const res = await apiService.rotateSubscriptionToken(id)
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.rotateSubscriptionToken(id)
+      await refreshAll()
+      return res
+    })
   }
 
   async function updateSubscriptionMembers(
@@ -416,49 +449,63 @@ export function useModoraStore() {
     members: SubscriptionMember[],
     ifMatchRevision: number,
   ) {
-    const res = await apiService.updateSubscriptionMembers(id, members, ifMatchRevision)
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.updateSubscriptionMembers(id, members, ifMatchRevision)
+      await refreshAll()
+      return res
+    })
   }
 
   async function createPreview(subscriptionId: string): Promise<SubscriptionPreview> {
-    return apiService.createPreview(subscriptionId)
+    return withAuthGuard(() => apiService.createPreview(subscriptionId))
   }
 
   async function publishRelease(subscriptionId: string, req: PublishReleaseRequest) {
-    const res = await apiService.publishRelease(subscriptionId, req)
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.publishRelease(subscriptionId, req)
+      await refreshAll()
+      return res
+    })
   }
 
   async function togglePinRelease(subscriptionId: string, releaseId: string) {
-    const res = await apiService.togglePinRelease(subscriptionId, releaseId)
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.togglePinRelease(subscriptionId, releaseId)
+      await refreshAll()
+      return res
+    })
   }
 
   async function rollbackSubscription(subscriptionId: string, releaseId: string) {
-    const res = await apiService.rollbackSubscription(subscriptionId, releaseId)
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.rollbackSubscription(subscriptionId, releaseId)
+      await refreshAll()
+      return res
+    })
   }
 
   async function updatePolicyAllowlist(policies: string[]) {
-    const res = await apiService.updatePolicyAllowlist(policies)
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.updatePolicyAllowlist(policies)
+      await refreshAll()
+      return res
+    })
   }
 
   async function createApiToken(req: CreateApiTokenRequest) {
-    const res = await apiService.createApiToken(req)
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.createApiToken(req)
+      await refreshAll()
+      return res
+    })
   }
 
   async function revokeApiToken(id: string) {
-    const res = await apiService.revokeApiToken(id)
-    await refreshAll()
-    return res
+    return withAuthGuard(async () => {
+      const res = await apiService.revokeApiToken(id)
+      await refreshAll()
+      return res
+    })
   }
 
   async function resetDemoData() {

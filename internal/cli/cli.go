@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -213,45 +214,65 @@ func (a *App) openBackend(ctx context.Context, opts GlobalOptions) (Backend, err
 	token := opts.Token
 	if !opts.TokenSet {
 		token = strings.TrimSpace(a.Getenv("MODORA_API_TOKEN"))
+	} else if strings.TrimSpace(opts.Token) == "" && strings.TrimSpace(a.Getenv("MODORA_API_TOKEN")) != "" {
+		return nil, usageError("--token must not be empty when MODORA_API_TOKEN is set")
 	}
 
 	useDirect := opts.Direct || (!opts.URLSet && strings.TrimSpace(a.Getenv("MODORA_URL")) == "" && (opts.DBSet || opts.KeyFileSet))
 	if useDirect {
-		cfg, err := config.Load()
-		if err != nil {
-			return nil, &CLIError{Code: "CONFIG_ERROR", Message: err.Error(), ExitCode: ExitError}
-		}
-		dbPath := cfg.DBPath
+		dbPath := "data/modora.db"
 		if envDB := strings.TrimSpace(a.Getenv("MODORA_DB")); envDB != "" {
 			dbPath = envDB
 		}
 		if opts.DBSet {
 			dbPath = opts.DBPath
 		}
-		keyFile := cfg.KeyFile
-		if envKey := strings.TrimSpace(a.Getenv("MODORA_KEY_FILE")); envKey != "" {
-			keyFile = envKey
-		}
+		keyFile := strings.TrimSpace(a.Getenv("MODORA_KEY_FILE"))
 		if opts.KeyFileSet {
 			keyFile = opts.KeyFile
 		}
-		publicURL := cfg.PublicURL
-		if envPub := strings.TrimRight(strings.TrimSpace(a.Getenv("MODORA_PUBLIC_URL")), "/"); envPub != "" {
-			publicURL = envPub
-		}
+		publicURL := strings.TrimRight(strings.TrimSpace(a.Getenv("MODORA_PUBLIC_URL")), "/")
 		if opts.PublicURLSet {
 			publicURL = strings.TrimRight(strings.TrimSpace(opts.PublicURL), "/")
 		}
-		if publicURL == "" {
+		if publicURL != "" {
+			if err := config.ValidatePublicURL(publicURL); err != nil {
+				return nil, usageError("%s", err.Error())
+			}
+		} else {
 			publicURL = defaultHTTPURL(a.Getenv("MODORA_LISTEN"))
+		}
+		retainReleases := 30
+		if raw := strings.TrimSpace(a.Getenv("MODORA_RETAIN_RELEASES")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 {
+				return nil, &CLIError{Code: "CONFIG_ERROR", Message: fmt.Sprintf("invalid MODORA_RETAIN_RELEASES %q: must be >= 1", raw), ExitCode: ExitError}
+			}
+			retainReleases = n
+		}
+		checkInterval := 6 * time.Hour
+		if raw := strings.TrimSpace(a.Getenv("MODORA_CHECK_INTERVAL")); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d <= 0 {
+				return nil, &CLIError{Code: "CONFIG_ERROR", Message: fmt.Sprintf("invalid MODORA_CHECK_INTERVAL %q: must be a positive duration", raw), ExitCode: ExitError}
+			}
+			checkInterval = d
+		}
+		unattendedEnabled := false
+		if raw := strings.TrimSpace(a.Getenv("MODORA_UNATTENDED")); raw != "" {
+			b, err := strconv.ParseBool(raw)
+			if err != nil {
+				return nil, &CLIError{Code: "CONFIG_ERROR", Message: fmt.Sprintf("invalid MODORA_UNATTENDED %q: must be a boolean", raw), ExitCode: ExitError}
+			}
+			unattendedEnabled = b
 		}
 		dopts := DirectOptions{
 			DBPath:            dbPath,
 			KeyFile:           keyFile,
 			PublicURL:         publicURL,
-			RetainReleases:    cfg.RetainReleases,
-			CheckInterval:     cfg.CheckInterval,
-			UnattendedEnabled: cfg.UnattendedEnabled,
+			RetainReleases:    retainReleases,
+			CheckInterval:     checkInterval,
+			UnattendedEnabled: unattendedEnabled,
 			Token:             token,
 			Actor:             opts.Actor,
 		}

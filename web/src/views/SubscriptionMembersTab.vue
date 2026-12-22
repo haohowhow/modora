@@ -42,6 +42,9 @@ const dragOverIndex = ref<number | null>(null)
 const overrideMemberIndex = ref<number | null>(null)
 const overrideInputs = ref<Record<string, string>>({})
 const overrideEnabled = ref<Record<string, boolean>>({})
+const storedMaskedOverride = ref<Record<string, boolean>>({})
+const dirtySensitiveOverride = ref<Record<string, boolean>>({})
+const SENSITIVE_MASK = '••••••••'
 
 const emptyConfirmOpen = ref(false)
 const emptyAckChecked = ref(false)
@@ -146,16 +149,36 @@ function openOverrideDrawer(idx: number) {
   overrideMemberIndex.value = idx
   const nextEn: Record<string, boolean> = {}
   const nextIn: Record<string, string> = {}
+  const nextMasked: Record<string, boolean> = {}
+  const nextDirty: Record<string, boolean> = {}
   for (const def of mod.argumentDefs) {
     const hasOv = Object.prototype.hasOwnProperty.call(mem.overrides, def.name)
+    const isSens = mod.sensitiveArgs.includes(def.name)
     nextEn[def.name] = hasOv
-    const instVal = Object.prototype.hasOwnProperty.call(mod.customValues, def.name)
-      ? mod.customValues[def.name]
-      : def.defaultValue ?? ''
-    nextIn[def.name] = hasOv ? mem.overrides[def.name] : instVal
+    nextDirty[def.name] = false
+    if (isSens) {
+      const ovVal = hasOv ? mem.overrides[def.name] : ''
+      nextMasked[def.name] = hasOv && ovVal === SENSITIVE_MASK
+      nextIn[def.name] = hasOv && ovVal !== SENSITIVE_MASK ? ovVal : ''
+    } else {
+      nextMasked[def.name] = false
+      const instVal = Object.prototype.hasOwnProperty.call(mod.customValues, def.name)
+        ? mod.customValues[def.name]
+        : def.defaultValue ?? ''
+      nextIn[def.name] = hasOv ? mem.overrides[def.name] : instVal
+    }
   }
   overrideEnabled.value = nextEn
   overrideInputs.value = nextIn
+  storedMaskedOverride.value = nextMasked
+  dirtySensitiveOverride.value = nextDirty
+}
+
+function updateOverrideInput(name: string, val: string) {
+  overrideInputs.value[name] = val
+  if (storedMaskedOverride.value[name]) {
+    dirtySensitiveOverride.value[name] = true
+  }
 }
 
 function applyOverridesToDraft() {
@@ -166,9 +189,18 @@ function applyOverridesToDraft() {
 
   const nextOverrides: Record<string, string> = {}
   for (const def of mod.argumentDefs) {
-    if (overrideEnabled.value[def.name]) {
-      nextOverrides[def.name] = overrideInputs.value[def.name] ?? ''
+    if (!overrideEnabled.value[def.name]) continue
+    const isSens = mod.sensitiveArgs.includes(def.name)
+    if (isSens && storedMaskedOverride.value[def.name] && !dirtySensitiveOverride.value[def.name]) {
+      nextOverrides[def.name] = SENSITIVE_MASK
+      continue
     }
+    const val = overrideInputs.value[def.name] ?? ''
+    if (isSens && val === SENSITIVE_MASK) {
+      message.warning(`敏感参数「${def.name}」不能填入占位掩码，请输入真实值或点击留空`)
+      return
+    }
+    nextOverrides[def.name] = val
   }
   mem.overrides = nextOverrides
   overrideMemberIndex.value = null
@@ -433,20 +465,25 @@ async function saveMembers() {
             </NText>
             <NSpace :wrap="false" align="center" :size="6">
               <NInput
-                v-model:value="overrideInputs[def.name]"
+                :value="overrideInputs[def.name]"
                 :type="overrideTargetModule?.sensitiveArgs.includes(def.name) ? 'password' : 'text'"
                 show-password-on="click"
                 size="small"
                 class="mono"
                 style="flex: 1"
                 :disabled="!overrideEnabled[def.name]"
-                placeholder="输入当前订阅专用的参数值"
+                :placeholder="
+                  storedMaskedOverride[def.name] && !dirtySensitiveOverride[def.name]
+                    ? '已加密保存（输入新值以替换）'
+                    : '输入当前订阅专用的参数值'
+                "
+                @update:value="(val) => updateOverrideInput(def.name, val)"
               />
               <NButton
                 size="small"
                 secondary
                 :disabled="!overrideEnabled[def.name]"
-                @click="overrideInputs[def.name] = ''"
+                @click="updateOverrideInput(def.name, '')"
               >
                 留空
               </NButton>

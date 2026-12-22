@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -33,8 +35,29 @@ func readAdminPassword() (string, error) {
 		if err := unix.IoctlSetTermios(fd, unix.TCSETS, &newState); err != nil {
 			return "", fmt.Errorf("disable terminal echo: %w", err)
 		}
-		defer func() {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+		restore := func() {
 			_ = unix.IoctlSetTermios(fd, unix.TCSETS, &oldState)
+		}
+		doneCh := make(chan struct{})
+		go func() {
+			select {
+			case sig := <-sigCh:
+				restore()
+				fmt.Fprintln(os.Stderr)
+				signal.Stop(sigCh)
+				if s, ok := sig.(syscall.Signal); ok {
+					_ = syscall.Kill(os.Getpid(), s)
+				}
+				os.Exit(130)
+			case <-doneCh:
+			}
+		}()
+		defer func() {
+			close(doneCh)
+			signal.Stop(sigCh)
+			restore()
 			fmt.Fprintln(os.Stderr)
 		}()
 		reader := bufio.NewReader(os.Stdin)

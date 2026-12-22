@@ -60,7 +60,7 @@ func newUnattendedTestRouter(t *testing.T) (*ginRouter, *store.Store) {
 	if err := authSvc.InitAdmin(context.Background(), "", "password123"); err != nil {
 		t.Fatalf("InitAdmin: %v", err)
 	}
-	_, secret, err := authSvc.CreateAPIToken(context.Background(), "admin", "test-api", []string{"read", "write_draft"}, nil)
+	_, secret, err := authSvc.CreateAPIToken(context.Background(), "admin", "test-api", []string{"read", "write_draft", "publish"}, nil)
 	if err != nil {
 		t.Fatalf("CreateAPIToken: %v", err)
 	}
@@ -70,12 +70,13 @@ func newUnattendedTestRouter(t *testing.T) (*ginRouter, *store.Store) {
 		Auth:       authSvc,
 		Unattended: svc,
 	})
-	return &ginRouter{handler: router, token: secret}, st
+	return &ginRouter{handler: router, token: secret, authSvc: authSvc}, st
 }
 
 type ginRouter struct {
 	handler http.Handler
 	token   string
+	authSvc *auth.Service
 }
 
 func (g *ginRouter) do(method, path string, body []byte) *httptest.ResponseRecorder {
@@ -208,5 +209,21 @@ func TestUnattendedAPIWorkflow(t *testing.T) {
 	}
 	if status.LastRun == nil || status.LastRun.ID != run.ID {
 		t.Fatalf("final status = %+v", status)
+	}
+}
+
+func TestUnattendedRequiresPublishScope(t *testing.T) {
+	router, _ := newUnattendedTestRouter(t)
+	_, draftToken, err := router.authSvc.CreateAPIToken(context.Background(), "admin", "draft-only", []string{"read", "write_draft"}, nil)
+	if err != nil {
+		t.Fatalf("CreateAPIToken: %v", err)
+	}
+	draftClient := &ginRouter{handler: router.handler, token: draftToken}
+
+	if rec := draftClient.do(http.MethodPut, "/api/v1/unattended", []byte(`{"enabled":true}`)); rec.Code != http.StatusForbidden {
+		t.Fatalf("PUT /api/v1/unattended with write_draft = %d, want 403 body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := draftClient.do(http.MethodPost, "/api/v1/unattended/runs", nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/v1/unattended/runs with write_draft = %d, want 403 body=%s", rec.Code, rec.Body.String())
 	}
 }

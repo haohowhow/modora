@@ -3,8 +3,10 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -86,5 +88,34 @@ func TestWantsEventAndSend(t *testing.T) {
 	}
 	if seen["hooks.example.com"]["source"] != "modora" || seen["hooks.example.com"]["event"] != EventPublish {
 		t.Fatalf("webhook payload = %+v", seen["hooks.example.com"])
+	}
+}
+
+func TestSendSanitizesURLErrors(t *testing.T) {
+	barkSecret := "bark_secret_key_999"
+	hookSecret := "hook_secret_tok_888"
+	cfg := Config{
+		Enabled:    true,
+		BarkURL:    "https://api.day.app/" + barkSecret,
+		WebhookURL: "https://hooks.example.com/notify?token=" + hookSecret,
+		Events:     []string{EventPublish},
+	}
+	sender := &HTTPClientSender{
+		Timeout: time.Second,
+		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, &url.Error{Op: "Post", URL: req.URL.String(), Err: errors.New("connection refused")}
+		}),
+	}
+	results := sender.Send(context.Background(), cfg, Message{Event: EventPublish, Title: "t", Body: "b"})
+	if len(results) != 2 {
+		t.Fatalf("results = %+v", results)
+	}
+	for _, res := range results {
+		if res.Success {
+			t.Fatalf("expected failure for %s", res.Channel)
+		}
+		if strings.Contains(res.Error, barkSecret) || strings.Contains(res.Error, hookSecret) {
+			t.Fatalf("channel %s leaked secret in error: %q", res.Channel, res.Error)
+		}
 	}
 }

@@ -748,3 +748,51 @@ hostname = %APPEND% api.example.test
 		t.Fatalf("sub update failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 }
+
+func TestCLIHardeningRegressions(t *testing.T) {
+	env := newCLITestEnv(t)
+	httpEnv := map[string]string{
+		"MODORA_URL":       env.server.URL,
+		"MODORA_API_TOKEN": env.fullToken,
+	}
+
+	// --auto-publish paused accepted, off rejected.
+	code, out, errOut := env.exec(httpEnv, "", "sub", "create", "--name", "Paused Sub", "--slug", "paused-sub", "--auto-publish", "paused")
+	if code != ExitOK {
+		t.Fatalf("sub create --auto-publish paused failed: code=%d stderr=%s", code, errOut)
+	}
+	subID := decodeMap(t, out)["subscription"].(map[string]any)["id"].(string)
+
+	if code, _, errOut := env.exec(httpEnv, "", "sub", "create", "--name", "Bad Sub", "--slug", "bad-sub", "--auto-publish", "off"); code != ExitUsage {
+		t.Fatalf("expected ExitUsage for --auto-publish off, got code=%d stderr=%s", code, errOut)
+	}
+
+	// --direct without --key-file rejected.
+	if code, _, errOut := env.exec(map[string]string{"MODORA_DB": env.dbPath}, "", "module", "list", "--direct"); code == ExitOK {
+		t.Fatalf("expected error for --direct without --key-file, got stderr=%s", errOut)
+	}
+
+	// modora health exits non-zero when server is not ready (no store configured -> /readyz returns 503).
+	unhealthySrv := httptest.NewServer(httpapi.NewRouter(httpapi.Options{
+		Build: config.BuildInfo{Version: "test"},
+	}))
+	defer unhealthySrv.Close()
+	if code, out, errOut := env.exec(map[string]string{"MODORA_URL": unhealthySrv.URL}, "", "health"); code == ExitOK {
+		t.Fatalf("expected non-zero exit for unhealthy modora health, got out=%s err=%s", out, errOut)
+	}
+
+	// pin-release requires publish scope (draftToken lacks publish).
+	draftEnv := map[string]string{
+		"MODORA_URL":       env.server.URL,
+		"MODORA_API_TOKEN": env.draftToken,
+	}
+	if code, _, errOut := env.exec(draftEnv, "", "sub", "pin-release", subID, "rel_missing"); code != ExitAuth {
+		t.Fatalf("expected ExitAuth (%d) for pin-release with write_draft token, got code=%d stderr=%s", ExitAuth, code, errOut)
+	}
+
+	// --value "--help" must not be stolen as global --help.
+	code, out, errOut = env.exec(httpEnv, "", "sub", "add-override", subID, "--section", "Rule", "--action", "append", "--value", "--help")
+	if code != ExitOK || strings.Contains(out, "\"usage\"") {
+		t.Fatalf("expected --value '--help' to be treated as flag value, got code=%d out=%s err=%s", code, out, errOut)
+	}
+}

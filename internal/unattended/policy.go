@@ -161,11 +161,16 @@ func summarizeModule(raw string) moduleSummary {
 			continue
 		}
 
-		if strings.HasPrefix(trimmed, "#!arguments=") {
-			parseArguments(strings.TrimPrefix(trimmed, "#!arguments="), &summary)
+		if strings.HasPrefix(trimmed, "#!") {
+			if eq := strings.IndexByte(trimmed[2:], '='); eq > 0 {
+				key := strings.ToLower(strings.TrimSpace(trimmed[2 : 2+eq]))
+				if key == "arguments" {
+					parseArguments(trimmed[2+eq+1:], &summary)
+				}
+			}
 			continue
 		}
-		if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+		if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, ";") {
 			continue
 		}
 		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
@@ -278,7 +283,11 @@ func parseScriptLine(line string, summary *moduleSummary) {
 			key = strings.ToLower(strings.TrimSpace(key))
 			value = strings.TrimSpace(value)
 			if key == "type" && scriptType == "" {
-				scriptType = strings.ToLower(value)
+				unq := value
+				if len(unq) >= 2 && ((unq[0] == '"' && unq[len(unq)-1] == '"') || (unq[0] == '\'' && unq[len(unq)-1] == '\'')) {
+					unq = unq[1 : len(unq)-1]
+				}
+				scriptType = strings.ToLower(strings.TrimSpace(unq))
 			}
 			normalized = append(normalized, key+"="+value)
 		} else if i == 0 {
@@ -308,7 +317,7 @@ func parseMITMLine(line string, summary *moduleSummary) {
 	case "hostname":
 		parseHostnameValue(value, summary)
 	case "skip-server-cert-verify":
-		summary.skipCertVerify = isTruthy(value)
+		summary.skipCertVerify = summary.skipCertVerify || isTruthy(value)
 	}
 }
 
@@ -349,7 +358,7 @@ func parseGeneralLine(line string, summary *moduleSummary) {
 		return
 	}
 	if strings.ToLower(strings.TrimSpace(key)) == "skip-server-cert-verify" {
-		summary.skipCertVerify = isTruthy(value)
+		summary.skipCertVerify = summary.skipCertVerify || isTruthy(value)
 	}
 }
 

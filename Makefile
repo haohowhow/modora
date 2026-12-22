@@ -14,7 +14,7 @@ bootstrap:
 	@command -v node >/dev/null || (echo "missing node" >&2; exit 1)
 	@command -v pnpm >/dev/null || (echo "missing pnpm" >&2; exit 1)
 	go mod download
-	pnpm --dir web install --frozen-lockfile
+	(cd web && pnpm install --frozen-lockfile)
 	mkdir -p data
 
 dev:
@@ -26,7 +26,7 @@ dev:
 	MODORA_KEY_FILE="$${MODORA_KEY_FILE:-data/dev.key}" MODORA_DB="$${MODORA_DB:-data/modora.db}" go run ./cmd/modora migrate; \
 	trap 'kill 0' EXIT INT TERM; \
 	MODORA_KEY_FILE="$${MODORA_KEY_FILE:-data/dev.key}" MODORA_DB="$${MODORA_DB:-data/modora.db}" MODORA_LISTEN="$${MODORA_LISTEN:-127.0.0.1:8765}" go run ./cmd/modora serve & \
-	pnpm --dir web dev & \
+	(cd web && pnpm dev) & \
 	wait
 
 check:
@@ -37,18 +37,18 @@ check:
 		exit 1; \
 	fi
 	go vet ./...
-	pnpm --dir web check
+	(cd web && pnpm check)
 
 test:
 	go test ./...
-	pnpm --dir web test
+	(cd web && pnpm test)
 
 e2e:
 	$(MAKE) build
-	pnpm --dir web test:e2e
+	(cd web && pnpm test:e2e)
 
 build:
-	pnpm --dir web build
+	(cd web && pnpm build)
 	rm -rf internal/webui/dist
 	mkdir -p internal/webui/dist
 	cp -R web/dist/. internal/webui/dist/

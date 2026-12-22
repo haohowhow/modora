@@ -1,7 +1,6 @@
 package release
 
 import (
-	"fmt"
 	"net/http"
 )
 
@@ -11,9 +10,14 @@ type Error struct {
 	Code    string
 	Message string
 	Details map[string]any
+	Cause   error
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+// Unwrap exposes the underlying error for server-side inspection without
+// leaking raw details in serialized client messages.
+func (e *Error) Unwrap() error { return e.Cause }
 
 func apiError(status int, code, message string) *Error {
 	return &Error{Status: status, Code: code, Message: message}
@@ -40,5 +44,5 @@ func unprocessable(code, message string) *Error {
 }
 
 func internalError(err error) *Error {
-	return &Error{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Message: fmt.Sprintf("internal error: %v", err)}
+	return &Error{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Message: "internal server error", Cause: err}
 }

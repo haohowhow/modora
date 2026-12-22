@@ -85,9 +85,13 @@ func ValidateOverrideRule(ov OverrideRule) (code, msg string) {
 	if action != "append" && action != "remove" && action != "replace" {
 		return diagOverrideInvalid, "本地覆写动作必须为 append、remove 或 replace。"
 	}
-	if action == "append" || action == "replace" {
+	if action == "append" || (action == "replace" && ov.MatchType == "exact") {
 		if code, msg := validateOverrideLine(sec, ov.Value, action == "append"); code != "" {
 			return code, msg
+		}
+	} else if action == "replace" {
+		if strings.ContainsAny(ov.Value, "\r\n\x00") {
+			return diagOverrideInvalid, "本地覆写值不能包含换行或 NUL 控制字符。"
 		}
 	}
 	if action == "remove" || action == "replace" {
@@ -216,8 +220,29 @@ func applyOverrides(
 
 		case "append":
 			val := strings.TrimSpace(ov.Value)
-			if sec == "MITM" && mergeMITMAppendOverride(buckets, val) {
-				hit.Hits = 1
+			if sec == "MITM" {
+				merged, mixedErr := mergeMITMAppendOverride(buckets, val)
+				if mixedErr != "" {
+					*diagnostics = append(*diagnostics, Diagnostic{
+						Code:       diagMITMMixedOperator,
+						Severity:   SeverityError,
+						Section:    sec,
+						Message:    mixedErr,
+						Suggestion: "请调整本地覆写的 hostname 操作符，避免与已有 MITM 配置混用。",
+					})
+					break
+				}
+				if merged {
+					hit.Hits = 1
+				} else {
+					buckets[sec] = append(buckets[sec], bucketEntry{
+						text:          val,
+						instanceID:    "override:" + ov.ID,
+						instanceAlias: "本地覆写",
+						sourceLine:    0,
+					})
+					hit.Hits = 1
+				}
 			} else {
 				buckets[sec] = append(buckets[sec], bucketEntry{
 					text:          val,
@@ -250,16 +275,17 @@ func overrideMatches(line, matchType, match string, re *regexp.Regexp) bool {
 	}
 }
 
-func mergeMITMAppendOverride(buckets map[string][]bucketEntry, val string) bool {
+func mergeMITMAppendOverride(buckets map[string][]bucketEntry, val string) (merged bool, mixedErr string) {
 	eq := strings.Index(val, "=")
 	if eq <= 0 {
-		return false
+		return false, ""
 	}
 	key := strings.ToLower(strings.TrimSpace(val[:eq]))
 	rhs := strings.TrimSpace(val[eq+1:])
-	if key != "hostname" || !strings.HasPrefix(strings.ToUpper(rhs), "%APPEND%") {
-		return false
+	if key != "hostname" {
+		return false, ""
 	}
+	valOp := mitmHostnameOp(rhs)
 	for i, ent := range buckets["MITM"] {
 		eeq := strings.Index(ent.text, "=")
 		if eeq <= 0 {
@@ -267,10 +293,21 @@ func mergeMITMAppendOverride(buckets map[string][]bucketEntry, val string) bool 
 		}
 		ekey := strings.ToLower(strings.TrimSpace(ent.text[:eeq]))
 		erhs := strings.TrimSpace(ent.text[eeq+1:])
-		if ekey != "hostname" || !strings.HasPrefix(strings.ToUpper(erhs), "%APPEND%") {
+		if ekey != "hostname" {
 			continue
 		}
-		existingRaw := strings.TrimSpace(erhs[len("%APPEND%"):])
+		existOp := mitmHostnameOp(erhs)
+		if existOp != valOp {
+			return false, "本地覆写的 MITM hostname 操作符与现有模块配置不兼容（%APPEND%、%INSERT% 或覆写混用）。"
+		}
+		if valOp != "append" && valOp != "insert" {
+			return false, "本地覆写的 MITM hostname 覆写与现有模块配置冲突。"
+		}
+		prefix := "%APPEND%"
+		if valOp == "insert" {
+			prefix = "%INSERT%"
+		}
+		existingRaw := strings.TrimSpace(erhs[len(prefix):])
 		hosts := make([]string, 0)
 		seen := make(map[string]bool)
 		for _, item := range strings.Split(existingRaw, ",") {
@@ -280,7 +317,7 @@ func mergeMITMAppendOverride(buckets map[string][]bucketEntry, val string) bool 
 				hosts = append(hosts, h)
 			}
 		}
-		addedRaw := strings.TrimSpace(rhs[len("%APPEND%"):])
+		addedRaw := strings.TrimSpace(rhs[len(prefix):])
 		for _, item := range strings.Split(addedRaw, ",") {
 			h := strings.TrimSpace(item)
 			if h != "" && !seen[h] {
@@ -288,10 +325,22 @@ func mergeMITMAppendOverride(buckets map[string][]bucketEntry, val string) bool 
 				hosts = append(hosts, h)
 			}
 		}
-		buckets["MITM"][i].text = "hostname = %APPEND% " + strings.Join(hosts, ", ")
-		return true
+		buckets["MITM"][i].text = "hostname = " + prefix + " " + strings.Join(hosts, ", ")
+		return true, ""
 	}
-	return false
+	return false, ""
+}
+
+func mitmHostnameOp(rhs string) string {
+	upper := strings.ToUpper(strings.TrimSpace(rhs))
+	switch {
+	case strings.HasPrefix(upper, "%APPEND%"):
+		return "append"
+	case strings.HasPrefix(upper, "%INSERT%"):
+		return "insert"
+	default:
+		return "override"
+	}
 }
 
 func isCertVerifyDisabledLine(line string) bool {
@@ -341,7 +390,7 @@ func ExtractScriptRefs(modules []ModuleInput) []ScriptRef {
 				continue
 			}
 			scriptName := strings.TrimSpace(trimmed[:eq])
-			rhs := strings.TrimSpace(trimmed[eq+1:])
+			rhs := strings.TrimSpace(stripInlineComment(trimmed[eq+1:]))
 			_, meta, unresolved := processAttributeLine(rhs, "script-path", module.SourceURL)
 			if unresolved || !strings.HasPrefix(strings.ToLower(meta.path), "https://") {
 				continue

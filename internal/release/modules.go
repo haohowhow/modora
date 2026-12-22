@@ -486,14 +486,14 @@ func (s *Service) insertModule(ctx context.Context, actor, kind, sourceLabel, ma
 
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO sources (id, kind, encrypted_url, key_version, etag, last_modified, checked_at, accepted_version_id, created_at, updated_at, label)
-VALUES (?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?)`,
-		sourceID, kind, encryptedURL, etag, lastModified, now, now, now, sourceLabel); err != nil {
+VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+		sourceID, kind, encryptedURL, s.box.KeyVersion(), etag, lastModified, now, now, now, sourceLabel); err != nil {
 		return ModuleInstance{}, internalError(err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO source_versions (id, source_id, sha256, encrypted_raw, key_version, metadata_json, arguments_json, check_result_json, created_at)
-VALUES (?, ?, ?, ?, 1, ?, ?, '{}', ?)`,
-		versionID, sourceID, sha, encryptedRaw, metaJSON, argsJSON, now); err != nil {
+VALUES (?, ?, ?, ?, ?, ?, ?, '{}', ?)`,
+		versionID, sourceID, sha, encryptedRaw, s.box.KeyVersion(), metaJSON, argsJSON, now); err != nil {
 		return ModuleInstance{}, internalError(err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sources SET accepted_version_id = ? WHERE id = ?`, versionID, sourceID); err != nil {
@@ -770,11 +770,18 @@ func (s *Service) UpdateModule(ctx context.Context, actor, id string, alias *str
 
 // ArchiveModule archives a module that is not referenced by any subscription.
 func (s *Service) ArchiveModule(ctx context.Context, actor, id string) error {
-	row, err := s.loadModuleRow(ctx, id, true)
+	now := formatTime(s.now())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return internalError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	row, err := s.loadModuleRowWith(ctx, tx, id, true)
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 SELECT DISTINCT s.id, s.name, s.slug
 FROM subscriptions s JOIN members m ON m.subscription_id = s.id
 WHERE m.instance_id = ?
@@ -801,12 +808,6 @@ ORDER BY s.created_at ASC, s.rowid ASC`, id)
 			fmt.Sprintf("模块「%s」仍被 %d 个订阅引用，请先从对应订阅解除关联后再归档删除。", row.Alias, len(subs)),
 			map[string]any{"subscriptions": subs})
 	}
-	now := formatTime(s.now())
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return internalError(err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `UPDATE instances SET archived_at = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND archived_at IS NULL`, now, now, id); err != nil {
 		return internalError(err)
 	}
@@ -838,11 +839,17 @@ func (s *Service) GetModuleArguments(ctx context.Context, id string) ([]Argument
 	}
 	views := make([]ArgumentView, 0, len(defs))
 	for _, def := range defs {
+		isSens := sensitive[def.Name]
+		defVal := def.DefaultValue
+		if isSens && defVal != nil && *defVal != "" {
+			masked := sensitiveMask
+			defVal = &masked
+		}
 		view := ArgumentView{
 			Name:            def.Name,
-			DefaultValue:    def.DefaultValue,
+			DefaultValue:    defVal,
 			HasDefault:      def.HasDefault,
-			IsSensitive:     sensitive[def.Name],
+			IsSensitive:     isSens,
 			ReferencedLines: def.ReferencedLines,
 			Required:        def.Required,
 		}
@@ -903,6 +910,8 @@ func (s *Service) PatchModuleArguments(ctx context.Context, actor, id string, re
 			return PatchArgumentsResponse{}, unprocessable("INVALID_ARG_VALUE", "参数「"+name+"」包含非法换行符或 NUL 字符")
 		}
 	}
+	var prevSensitiveList []string
+	_ = json.Unmarshal([]byte(row.SensitiveJSON), &prevSensitiveList)
 	var sensitiveList []string
 	if req.SensitiveArgs != nil {
 		seen := map[string]bool{}
@@ -913,7 +922,7 @@ func (s *Service) PatchModuleArguments(ctx context.Context, actor, id string, re
 			}
 		}
 	} else {
-		_ = json.Unmarshal([]byte(row.SensitiveJSON), &sensitiveList)
+		sensitiveList = prevSensitiveList
 		if sensitiveList == nil {
 			sensitiveList = []string{}
 		}
@@ -924,8 +933,13 @@ func (s *Service) PatchModuleArguments(ctx context.Context, actor, id string, re
 		return PatchArgumentsResponse{}, err
 	}
 	sensitiveSet := make(map[string]bool, len(sensitiveList))
+	wasSensitive := make(map[string]bool, len(sensitiveList)+len(prevSensitiveList))
 	for _, sens := range sensitiveList {
 		sensitiveSet[sens] = true
+		wasSensitive[sens] = true
+	}
+	for _, sens := range prevSensitiveList {
+		wasSensitive[sens] = true
 	}
 	now := formatTime(s.now())
 
@@ -935,9 +949,11 @@ func (s *Service) PatchModuleArguments(ctx context.Context, actor, id string, re
 	}
 	defer func() { _ = tx.Rollback() }()
 	for name, value := range req.Set {
-		if value == sensitiveMask && sensitiveSet[name] {
+		if value == sensitiveMask && wasSensitive[name] {
 			if existingVal, ok := existingValues[name]; ok {
 				value = existingVal
+			} else {
+				return PatchArgumentsResponse{}, unprocessable("INVALID_ARG_VALUE", "敏感参数「"+name+"」不能保存占位掩码，请输入真实值")
 			}
 		}
 		encrypted, err := s.encryptString(value)
@@ -945,27 +961,34 @@ func (s *Service) PatchModuleArguments(ctx context.Context, actor, id string, re
 			return PatchArgumentsResponse{}, internalError(err)
 		}
 		sensitiveFlag := 0
-		for _, sens := range sensitiveList {
-			if sens == name {
-				sensitiveFlag = 1
-				break
-			}
+		if sensitiveSet[name] {
+			sensitiveFlag = 1
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO argument_values (instance_id, name, encrypted_value, key_version, is_sensitive, updated_at)
-VALUES (?, ?, ?, 1, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(instance_id, name) DO UPDATE SET
   encrypted_value = excluded.encrypted_value,
   is_sensitive = excluded.is_sensitive,
   key_version = excluded.key_version,
   updated_at = excluded.updated_at`,
-			id, name, encrypted, sensitiveFlag, now); err != nil {
+			id, name, encrypted, s.box.KeyVersion(), sensitiveFlag, now); err != nil {
 			return PatchArgumentsResponse{}, internalError(err)
 		}
 	}
 	for _, name := range req.Unset {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM argument_values WHERE instance_id = ? AND name = ?`, id, name); err != nil {
 			return PatchArgumentsResponse{}, internalError(err)
+		}
+	}
+	if req.SensitiveArgs != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE argument_values SET is_sensitive = 0 WHERE instance_id = ?`, id); err != nil {
+			return PatchArgumentsResponse{}, internalError(err)
+		}
+		for _, sens := range sensitiveList {
+			if _, err := tx.ExecContext(ctx, `UPDATE argument_values SET is_sensitive = 1 WHERE instance_id = ? AND name = ?`, id, sens); err != nil {
+				return PatchArgumentsResponse{}, internalError(err)
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE instances SET sensitive_args_json = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
@@ -1043,9 +1066,13 @@ func (s *Service) recordSourceFailure(ctx context.Context, sourceID string, caus
 	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(consecutive_failures, 0) FROM sources WHERE id = ?`, sourceID).Scan(&failures)
 	failures++
 	nextCheck := now.Add(sourceRetryDelay(failures, s.checkInterval))
+	errMsg := mapFetchError(cause).Message
+	if relErr, ok := cause.(*Error); ok {
+		errMsg = relErr.Message
+	}
 	_, _ = s.db.ExecContext(ctx, `
 UPDATE sources SET consecutive_failures = ?, next_check_at = ?, last_error = ?, checked_at = ?, updated_at = ? WHERE id = ?`,
-		failures, formatTime(nextCheck), cause.Error(), nowStr, nowStr, sourceID)
+		failures, formatTime(nextCheck), errMsg, nowStr, nowStr, sourceID)
 }
 
 func (s *Service) checkSource(ctx context.Context, actor, sourceID string) (sourceCheckOutcome, error) {
@@ -1132,14 +1159,17 @@ UPDATE sources SET candidate_version_id = NULL, etag = ?, last_modified = ?, che
 		}
 		if _, err := s.db.ExecContext(ctx, `
 INSERT INTO source_versions (id, source_id, sha256, encrypted_raw, key_version, metadata_json, arguments_json, check_result_json, created_at)
-VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`,
-			versionID, sourceID, sha, encrypted, metaJSON, argsJSON, string(checkJSON), now); err != nil {
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			versionID, sourceID, sha, encrypted, s.box.KeyVersion(), metaJSON, argsJSON, string(checkJSON), now); err != nil {
 			return sourceCheckOutcome{}, internalError(err)
 		}
 	} else if err != nil {
 		return sourceCheckOutcome{}, internalError(err)
 	} else {
 		versionID = existingID
+		if _, err := s.db.ExecContext(ctx, `UPDATE source_versions SET check_result_json = ? WHERE id = ?`, string(checkJSON), versionID); err != nil {
+			return sourceCheckOutcome{}, internalError(err)
+		}
 	}
 	if _, err := s.db.ExecContext(ctx, `
 UPDATE sources SET candidate_version_id = ?, etag = ?, last_modified = ?, checked_at = ?, updated_at = ?,
@@ -1259,23 +1289,28 @@ WHERE i.archived_at IS NULL AND s.candidate_version_id IS NOT NULL`)
 
 // AcceptModuleCandidate promotes the pending source candidate to accepted.
 func (s *Service) AcceptModuleCandidate(ctx context.Context, actor, id string) (ModuleInstance, error) {
-	row, err := s.loadModuleRow(ctx, id, true)
-	if err != nil {
-		return ModuleInstance{}, err
-	}
-	if row.CandidateVersionID == "" {
-		return ModuleInstance{}, badRequest("NO_CANDIDATE_UPDATE", "当前没有待接受的上游候选版本")
-	}
 	now := formatTime(s.now())
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ModuleInstance{}, internalError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-UPDATE sources SET accepted_version_id = candidate_version_id, candidate_version_id = NULL, updated_at = ?, checked_at = ? WHERE id = ?`,
-		now, now, row.SourceID); err != nil {
+	row, err := s.loadModuleRowWith(ctx, tx, id, true)
+	if err != nil {
+		return ModuleInstance{}, err
+	}
+	if row.CandidateVersionID == "" {
+		return ModuleInstance{}, badRequest("NO_CANDIDATE_UPDATE", "当前没有待接受的上游候选版本")
+	}
+	res, err := tx.ExecContext(ctx, `
+UPDATE sources SET accepted_version_id = candidate_version_id, candidate_version_id = NULL, updated_at = ?, checked_at = ?
+WHERE id = ? AND candidate_version_id IS NOT NULL AND candidate_version_id <> ''`,
+		now, now, row.SourceID)
+	if err != nil {
 		return ModuleInstance{}, internalError(err)
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return ModuleInstance{}, badRequest("NO_CANDIDATE_UPDATE", "当前没有待接受的上游候选版本")
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE instances SET revision = revision + 1, updated_at = ? WHERE source_id = ? AND archived_at IS NULL`, now, row.SourceID); err != nil {
 		return ModuleInstance{}, internalError(err)

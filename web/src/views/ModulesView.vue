@@ -416,6 +416,15 @@ async function handleArchive(mod: ModuleInstance) {
           </NSpace>
 
           <NSpace justify="end" :size="6">
+            <NButton
+              v-if="mod.kind === 'url'"
+              size="tiny"
+              quaternary
+              :loading="checkingId === mod.id"
+              @click="handleCheckOne(mod)"
+            >
+              检查更新
+            </NButton>
             <NButton size="tiny" secondary @click="navigateTo(`/modules/${mod.id}`)">设置参数</NButton>
             <NButton size="tiny" quaternary @click="openCloneModal(mod)">复制一份</NButton>
             <NButton size="tiny" quaternary type="error" @click="handleArchive(mod)">删除</NButton>

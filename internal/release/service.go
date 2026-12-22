@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"modora.local/server/internal/auditctx"
@@ -37,6 +38,7 @@ type Service struct {
 	retainReleases int
 	checkInterval  time.Duration
 	clock          func() time.Time
+	notifyWG       sync.WaitGroup
 }
 
 // NewService creates a release service.

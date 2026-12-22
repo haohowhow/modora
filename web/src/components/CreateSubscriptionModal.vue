@@ -41,6 +41,8 @@ watch(name, (val) => {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
+      .slice(0, 40)
+      .replace(/-+$/g, '')
   }
 })
 
@@ -63,8 +65,9 @@ async function handleSubmit() {
     message.warning('请先填写订阅名称')
     return
   }
-  if (!slug.value.trim()) {
-    message.warning('请填写链接后缀（只能用英文、数字和横线）')
+  const normalizedSlug = slug.value.trim().toLowerCase()
+  if (!normalizedSlug || !/^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$/.test(normalizedSlug)) {
+    message.warning('链接后缀仅支持小写字母、数字和连字符（2~40 位，且不能以连字符开头或结尾）')
     return
   }
   submitting.value = true

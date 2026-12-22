@@ -58,7 +58,7 @@ func (s *Scheduler) Run(ctx context.Context, tick TickFunc) error {
 			return ctx.Err()
 		case <-timer.C:
 			if tick != nil {
-				if err := tick(ctx); err != nil && s.OnError != nil {
+				if err := runTickSafe(ctx, tick); err != nil && s.OnError != nil {
 					s.OnError(err)
 				}
 			}
@@ -68,6 +68,15 @@ func (s *Scheduler) Run(ctx context.Context, tick TickFunc) error {
 			timer.Reset(interval)
 		}
 	}
+}
+
+func runTickSafe(ctx context.Context, tick TickFunc) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("scheduler tick panicked: %v", rec)
+		}
+	}()
+	return tick(ctx)
 }
 
 // RunConcurrent runs tasks with at most Scheduler.Concurrency active at once.

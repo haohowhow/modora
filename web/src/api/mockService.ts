@@ -723,7 +723,7 @@ export function createMockService(options: MockServiceOptions = {}): ModoraApi {
 
     async createSubscription(req: CreateSubscriptionRequest): Promise<CreateSubscriptionResponse> {
       const slug = req.slug.trim().toLowerCase()
-      if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(slug)) {
+      if (!/^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$/.test(slug)) {
         throw new ApiError(400, 'INVALID_SLUG', 'Slug 仅支持小写字母、数字和连字符（2~40 位）')
       }
       if (state.subscriptions.some((s) => s.slug === slug)) {
@@ -775,7 +775,7 @@ export function createMockService(options: MockServiceOptions = {}): ModoraApi {
       id: string,
       patch: {
         name?: string
-        platform?: 'ios' | 'macos'
+        platform?: 'ios' | 'macos' | 'tvos'
         coreVersion?: string
         autoPublishPolicy?: AutoPublishPolicy
       },

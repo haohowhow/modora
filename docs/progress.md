@@ -140,3 +140,30 @@
 - `go test -race ./...` was not run locally because no C compiler (`gcc`) is installed in this environment (CI runs it on `ubuntu-latest`).
 - Physical iPhone Surge real-device acceptance checklist (`DEVELOPMENT.md` Section 11) remains unchecked and requires testing against a real device, domain, and TLS reverse proxy.
 - Live remote upstream module fetches and real Bark/Webhook push deliveries were verified with offline mocks/SSRF tests rather than external production endpoints.
+
+## `v0.1.0` Pre-Release Hardening & Release
+
+- **Root Cause of CI Failure Emails**: GitHub Actions CI (`ci.yml`) had been failing on push since `pnpm` `12.30.1` became default under Corepack against pinned `pnpm@12.29.0` (`ERR_PNPM_BAD_PM_VERSION`). Fixed by running `corepack prepare pnpm@12.29.0 --activate` in `.github/workflows/ci.yml` and running `pnpm` inside `web/` in `Makefile`.
+- **Backend Security, Config, Auth, Fetch, Notify & Store**:
+  - Stricter `MODORA_PUBLIC_URL` validation (`ValidatePublicURL`), bcrypt 72-byte password cap, API token expiry bounds (`1..3650`), throttled `last_used_at` writes, and rate-limit audit debouncing.
+  - Shared `http.Transport` with `*url.Error` secret redaction in `internal/fetch` and `internal/notify`, `UPSTREAM_CANCELED`/body-read timeout classification, and expanded IPv6/NAT64/Teredo/6to4/documentation prefix SSRF blocking.
+  - Hardened `httpapi` (`SetTrustedProxies` loopback only, `HEAD` routes, `413 PAYLOAD_TOO_LARGE`, `https://` Origin check, tightened RBAC scopes including `publish` for unattended/notifications/pin/token-rotate/safe auto-publish and all 4 scopes without escalation for `/tokens`, redaction of `//sub/...` paths).
+  - Read-only backup verification, active-only token inspection, panic-safe scheduler ticks, macOS hidden password prompt, TTY echo restore on signal, graceful notification drain, and safer restore rename order.
+- **Compiler, Release Engine, Migration `0006`, MCP & CLI**:
+  - Compiler fixes for escape/quote-aware comma splitting, brace-aware rule fields, Kleene 3-valued `#!requirement` evaluation, `[General]` `%APPEND%`/`%INSERT%` merge, `[MITM]` non-hostname conflict (`MITM_CONFLICT`), `INVALID_SUBSCRIPTION_NAME`, Unicode-safe `Map Local` scanning, post-override `DISABLE_CERT_VERIFY`, and `Header/Body Rewrite` overlap keys.
+  - Added `migrations/0006_script_lock_url_encryption.sql` encrypting locked script URLs at rest; eliminated plaintext leaks in `releases.source_versions_json`, `previews.diff_json`, and `idempotency_keys.response_json`; bounded `computeDiff` memory (`<= 8 MB`); fixed concurrent script-snapshot/candidate-accept races and `EventError` notification dispatch; tightened `slugRE` to 2–40 chars and guarded `If-Match` inside transactions.
+  - Tightened MCP JSON-RPC validation (`-32600`, omitted `id` notifications, error sanitization, `ServeStdioWithValidator`) and CLI (`--direct` requires `--key-file`, aligned scopes/schema, `paused` policy fix, `health` non-zero exit, flag extraction).
+- **Frontend Console, Docker & Docs**:
+  - Added auth guards, race guards, masked-secret sentinel handling, clipboard failure toasts, token expiry/audit truncation UI, `TokenRevealModal` `kind` prop, `previewCompiler` `[Panel]`/`[SSID Setting]` and quote/brace argument parsing, Dockerfile `HEALTHCHECK`, Compose env/build args, reverse-proxy templates, and synced all documentation and `docs/openapi.yaml`.
+- **Regression Tests & Additional Fixes**:
+  - Added focused regression tests across `config`, `auth`, `fetch`, `notify`, `surge`, `unattended`, `release/hardening_test.go`, `httpapi/hardening_test.go`, `httpapi/unattended_test.go`, `mcp`, `cli`, and `web/src/api/previewCompiler.test.ts`.
+  - Fixed nested `*url.Error` unwrapping in `internal/fetch/fetcher.go` and `internal/notify/notifier.go`, masked `subscription_script_locks.original_url` with `notify.MaskURL` (keeping the full URL encrypted in `encrypted_url`), tightened `unquoteDefaultValue` for multi-quoted `#!arguments` defaults in Go and TS, and fixed `ModulesView.vue` mobile check-update handler.
+- **Verification**:
+  - `gofmt -l cmd internal migrations` — PASS (clean).
+  - `make check` — PASS (`go vet ./...`, `vue-tsc -b --noEmit`).
+  - `make test` — PASS (all 13 Go packages + 4/4 Vitest suites / 18/18 tests).
+  - `go test -race -count=1 ./...` (`golang:1.27` Docker) — PASS (0 data races).
+  - `go test -fuzz=FuzzParse -fuzztime=5s ./internal/surge` — PASS (`536241` execs, 0 crashes).
+  - `make build && go vet -tags embed_webui ./... && go test -tags embed_webui -count=1 ./...` — PASS.
+  - `make e2e` — PASS (`2 passed (18.7s)`).
+  - Isolated Docker Compose & container smoke test (`0006_script_lock_url_encryption.sql`, `admin init`, `/healthz`, `/readyz`, `HEAD /readyz`, `/api/v1/meta`, `modora health`, `backup --encrypt`, `verify`, `restore --decrypt --force`, `verify` restored DB) — PASS (temp container/image/dir cleaned up).

@@ -21,6 +21,7 @@ type LoginRateLimiter struct {
 	clock     func() time.Time
 	perIP     map[string][]time.Time
 	global    []time.Time
+	lastAudit map[string]time.Time
 }
 
 // NewLoginRateLimiter constructs a sliding-window login failure rate limiter.
@@ -44,6 +45,7 @@ func NewLoginRateLimiter(maxPerIP, maxGlobal int, window time.Duration, clock fu
 		window:    window,
 		clock:     clock,
 		perIP:     make(map[string][]time.Time),
+		lastAudit: make(map[string]time.Time),
 	}
 }
 
@@ -56,6 +58,11 @@ func (l *LoginRateLimiter) pruneLocked(now time.Time) {
 			delete(l.perIP, ip)
 		} else {
 			l.perIP[ip] = kept
+		}
+	}
+	for ip, ts := range l.lastAudit {
+		if !ts.After(cutoff) {
+			delete(l.lastAudit, ip)
 		}
 	}
 }
@@ -124,4 +131,22 @@ func (l *LoginRateLimiter) Reset(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.perIP, ip)
+	delete(l.lastAudit, ip)
+}
+
+// ShouldAuditBlock reports whether a rate-limit block audit event should be
+// emitted for ip (at most once per rate-limit window per IP to prevent audit floods).
+func (l *LoginRateLimiter) ShouldAuditBlock(ip string) bool {
+	if l == nil {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.clock().UTC()
+	l.pruneLocked(now)
+	if prev, exists := l.lastAudit[ip]; exists && prev.Add(l.window).After(now) {
+		return false
+	}
+	l.lastAudit[ip] = now
+	return true
 }

@@ -19,9 +19,33 @@ paths:
       responses:
         '200':
           description: Process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+    head:
+      summary: Process liveness probe (headers only)
+      responses:
+        '200':
+          description: Process is alive
   /readyz:
     get:
       summary: Readiness probe (database, migrations, master key)
+      responses:
+        '200':
+          description: Service is ready
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReadinessResponse' }
+        '503':
+          description: Service is not ready
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReadinessResponse' }
+    head:
+      summary: Readiness probe (headers only)
       responses:
         '200':
           description: Service is ready
@@ -351,7 +375,7 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, slug, platform, coreVersion, autoPublishPolicy]
+              required: [slug]
               additionalProperties: false
               properties:
                 name: { type: string }
@@ -509,6 +533,13 @@ paths:
       responses:
         '200':
           description: Lock record or list of lock records
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ScriptLockRecord'
+                  - type: array
+                    items: { $ref: '#/components/schemas/ScriptLockRecord' }
         default: { $ref: '#/components/responses/Error' }
   /api/v1/subscriptions/{id}/scripts/{lockId}:
     parameters:
@@ -525,21 +556,29 @@ paths:
   /api/v1/notifications:
     get:
       summary: Get masked notification settings (Bark / Webhook)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         '200':
           description: Masked notification config
           content:
             application/json:
               schema: { $ref: '#/components/schemas/NotificationConfigView' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
     put:
-      summary: Update encrypted notification settings (masked URLs preserve existing values)
+      summary: Update encrypted notification settings (masked URLs preserve existing values; requires publish scope)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [enabled, events]
+              required: [enabled]
               properties:
                 enabled: { type: boolean }
                 barkUrl: { type: string }
@@ -553,10 +592,15 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/NotificationConfigView' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
   /api/v1/notifications/test:
     post:
-      summary: Send a synchronous test notification to configured channels
+      summary: Send a synchronous test notification to configured channels (requires publish scope)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         '200':
           description: Per-channel delivery results
@@ -564,11 +608,16 @@ paths:
             application/json:
               schema:
                 type: array
-                items: { type: object, additionalProperties: true }
+                items: { $ref: '#/components/schemas/NotificationChannelResult' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
   /api/v1/mcp:
     post:
       summary: JSON-RPC 2.0 MCP endpoint enforcing per-tool API token scopes
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       requestBody:
         required: true
         content:
@@ -579,6 +628,9 @@ paths:
           description: JSON-RPC response
         '204':
           description: Notification acknowledged
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
   /sub-asset/{token}/{sha256}.js:
     get:
       summary: Serve an immutable locked script snapshot authenticated by HMAC capability token
@@ -649,7 +701,7 @@ paths:
           application/json:
             schema:
               type: object
-              required: [previewId, expectedInputDigest, expectedArtifactDigest, confirmedRiskIds, idempotencyKey]
+              required: [previewId, expectedInputDigest, expectedArtifactDigest]
               properties:
                 previewId: { type: string }
                 expectedInputDigest: { type: string }
@@ -717,6 +769,9 @@ paths:
   /api/v1/policies:
     get:
       summary: Get known policy allowlist
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         '200':
           description: Policies
@@ -725,8 +780,13 @@ paths:
               schema:
                 type: array
                 items: { type: string }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
     put:
       summary: Replace known policy allowlist
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       requestBody:
         required: true
         content:
@@ -746,10 +806,15 @@ paths:
               schema:
                 type: array
                 items: { type: string }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
   /api/v1/tokens:
     get:
       summary: List API tokens (masked)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         '200':
           description: API tokens
@@ -758,8 +823,13 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/ApiTokenRecord' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
     post:
-      summary: Create scoped API token
+      summary: Create scoped API token (requires all 4 scopes for Bearer tokens)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       requestBody:
         required: true
         content:
@@ -784,10 +854,15 @@ paths:
                 properties:
                   token: { $ref: '#/components/schemas/ApiTokenRecord' }
                   oneTimeSecret: { type: string }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
   /api/v1/tokens/{id}/revoke:
     post:
-      summary: Revoke API token
+      summary: Revoke API token (requires all 4 scopes for Bearer tokens)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       parameters:
         - name: id
           in: path
@@ -799,10 +874,15 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiTokenRecord' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
   /api/v1/audit-events:
     get:
       summary: List recent audit events with optional search, filter, and pagination
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       parameters:
         - name: q
           in: query
@@ -836,17 +916,27 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/AuditEventRecord' }
         '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
   /api/v1/unattended:
     get:
       summary: Get unattended-mode status and latest run
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         '200':
           description: Current unattended-mode snapshot
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UnattendedStatus' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
     put:
-      summary: Enable or disable unattended mode
+      summary: Enable or disable unattended mode (requires publish scope)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       requestBody:
         required: true
         content:
@@ -863,10 +953,15 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UnattendedStatus' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
   /api/v1/unattended/runs:
     get:
       summary: List recent unattended runs
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       parameters:
         - name: limit
           in: query
@@ -880,18 +975,28 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/UnattendedRun' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
     post:
-      summary: Execute one unattended cycle synchronously
+      summary: Execute one unattended cycle synchronously (requires publish scope)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         '201':
           description: Completed or failed run
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UnattendedRun' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
   /api/v1/unattended/runs/{id}:
     get:
       summary: Get run and per-target decisions
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       parameters:
         - name: id
           in: path
@@ -909,6 +1014,8 @@ paths:
                   decisions:
                     type: array
                     items: { $ref: '#/components/schemas/UnattendedDecision' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
   /sub/{token}/{slug}.sgmodule:
     get:
@@ -936,6 +1043,15 @@ paths:
           description: Not modified
         '404': { $ref: '#/components/responses/Error' }
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: mod_tok_*
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: modora_session
   parameters:
     ModuleId:
       name: id
@@ -1109,7 +1225,39 @@ components:
         diffLines:
           type: array
           items: { $ref: '#/components/schemas/DiffLine' }
-        changeSummary: { type: object, additionalProperties: true }
+        changeSummary:
+          type: object
+          properties:
+            addedRules:
+              type: array
+              items: { type: string }
+            removedRules:
+              type: array
+              items: { type: string }
+            addedMitmHostnames:
+              type: array
+              items: { type: string }
+            removedMitmHostnames:
+              type: array
+              items: { type: string }
+            addedScripts:
+              type: array
+              items: { type: string }
+            removedScripts:
+              type: array
+              items: { type: string }
+            cronScripts:
+              type: array
+              items: { type: string }
+            changedArguments:
+              type: array
+              items:
+                type: object
+                properties:
+                  instanceAlias: { type: string }
+                  argName: { type: string }
+                  from: { type: [string, 'null'] }
+                  to: { type: [string, 'null'] }
         diagnostics:
           type: array
           items: { $ref: '#/components/schemas/DiagnosticItem' }
@@ -1133,7 +1281,16 @@ components:
         artifact: { type: string }
         inputSnapshot:
           type: array
-          items: { type: object, additionalProperties: true }
+          items:
+            type: object
+            properties:
+              instanceId: { type: string }
+              alias: { type: string }
+              sourceSha256: { type: string }
+              enabled: { type: boolean }
+              effectiveArgs:
+                type: object
+                additionalProperties: { type: string }
         pinned: { type: boolean }
         createdBy: { type: string }
         rollbackFromReleaseId: { type: string }
@@ -1157,7 +1314,7 @@ components:
         mask: { type: string }
         scopes:
           type: array
-          items: { type: string }
+          items: { type: string, enum: [read, write_draft, publish, rollback] }
         expiresAt: { type: [string, 'null'] }
         revokedAt: { type: [string, 'null'] }
         lastUsedAt: { type: [string, 'null'] }
@@ -1261,3 +1418,38 @@ components:
         events:
           type: array
           items: { type: string }
+    NotificationChannelResult:
+      type: object
+      properties:
+        channel: { type: string }
+        success: { type: boolean }
+        status: { type: integer }
+        error: { type: string }
+    ScriptLockRecord:
+      type: object
+      properties:
+        id: { type: string }
+        subscriptionId: { type: string }
+        scriptName: { type: string }
+        originalUrl: { type: string }
+        snapshotId: { type: string }
+        sha256: { type: string }
+        pinnedUrl: { type: string }
+        sizeBytes: { type: integer }
+        lockedBy: { type: string }
+        lockedAt: { type: string }
+    ReadinessResponse:
+      type: object
+      properties:
+        status: { type: string, enum: [ready, not_ready] }
+        checks:
+          type: object
+          properties:
+            database: { type: string }
+            migrations: { type: string }
+            key:
+              type: object
+              properties:
+                configured: { type: boolean }
+                valid: { type: boolean }
+                error: { type: string }

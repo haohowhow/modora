@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ func TestValidateURLAndBlockedIPs(t *testing.T) {
 	blocked := []string{
 		"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254",
 		"100.64.0.1", "0.0.0.0", "224.0.0.1", "198.18.0.1", "::1", "fc00::1", "fe80::1",
+		"64:ff9b::169.254.169.254", "::127.0.0.1", "2002::1", "2001:db8::1",
 	}
 	for _, raw := range blocked {
 		if !IsBlockedIP(net.ParseIP(raw)) {
@@ -217,5 +219,53 @@ func TestFetchSecurityAndEdgeCases(t *testing.T) {
 				t.Fatalf("%s err = %v, want %s", tc.name, err, tc.wantCode)
 			}
 		})
+	}
+}
+
+type timeoutBodyReader struct {
+	deadlineReached bool
+}
+
+func (r *timeoutBodyReader) Read(_ []byte) (int, error) {
+	return 0, context.DeadlineExceeded
+}
+func (r *timeoutBodyReader) Close() error { return nil }
+
+func TestFetchSanitizesURLErrorsAndClassifiesCancelAndBodyTimeout(t *testing.T) {
+	var fe *Error
+
+	// *url.Error must not leak secret path/token.
+	secretURL := "https://secret.example.com/path/tok_super_secret?api_key=xyz"
+	leakClient := NewClient()
+	leakClient.transport = roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return nil, &url.Error{Op: "Get", URL: secretURL, Err: errors.New("dial tcp failed")}
+	})
+	_, err := leakClient.Fetch(context.Background(), Request{URL: secretURL})
+	if err == nil || strings.Contains(err.Error(), "tok_super_secret") || strings.Contains(err.Error(), "api_key=xyz") {
+		t.Fatalf("expected sanitized error without secrets, got %v", err)
+	}
+
+	// context.Canceled -> UPSTREAM_CANCELED.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cancelClient := NewClient()
+	cancelClient.transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, req.Context().Err()
+	})
+	if _, err := cancelClient.Fetch(cancelCtx, Request{URL: "https://cancel.example.com/a"}); !AsError(err, &fe) || fe.Code != "UPSTREAM_CANCELED" {
+		t.Fatalf("cancel err = %v, want UPSTREAM_CANCELED", err)
+	}
+
+	// Timeout during body read -> UPSTREAM_TIMEOUT.
+	bodyTimeoutClient := NewClient()
+	bodyTimeoutClient.transport = roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/plain"}},
+			Body:       &timeoutBodyReader{},
+		}, nil
+	})
+	if _, err := bodyTimeoutClient.Fetch(context.Background(), Request{URL: "https://bodytimeout.example.com/a"}); !AsError(err, &fe) || fe.Code != "UPSTREAM_TIMEOUT" {
+		t.Fatalf("body timeout err = %v, want UPSTREAM_TIMEOUT", err)
 	}
 }

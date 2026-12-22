@@ -39,10 +39,21 @@ const preview = ref<SubscriptionPreview | null>(null)
 const confirmedRisks = ref<Record<string, boolean>>({})
 const outputTab = ref<'diff' | 'artifact'>('diff')
 
+let previewSeq = 0
+let lastPreviewSubId = ''
+
 async function loadPreview() {
+  const reqId = ++previewSeq
+  const subId = props.subscription.id
+  if (subId !== lastPreviewSubId) {
+    preview.value = null
+    confirmedRisks.value = {}
+    lastPreviewSubId = subId
+  }
   loadingPreview.value = true
   try {
-    const res = await store.createPreview(props.subscription.id)
+    const res = await store.createPreview(subId)
+    if (reqId !== previewSeq || props.subscription.id !== subId) return
     preview.value = res
     const nextRisks: Record<string, boolean> = {}
     for (const r of res.risks) {
@@ -50,9 +61,12 @@ async function loadPreview() {
     }
     confirmedRisks.value = nextRisks
   } catch (err) {
+    if (reqId !== previewSeq || props.subscription.id !== subId) return
     message.error(err instanceof Error ? err.message : String(err))
   } finally {
-    loadingPreview.value = false
+    if (reqId === previewSeq) {
+      loadingPreview.value = false
+    }
   }
 }
 
@@ -85,7 +99,7 @@ const canPublish = computed(() => {
 })
 
 function jumpToDiagnostic(diag: DiagnosticItem) {
-  if (!diag.instanceId) return
+  if (!diag.instanceId || diag.instanceId.startsWith('override:')) return
   navigateTo(`/modules/${diag.instanceId}`, {
     tab: 'raw',
     line: diag.line,
@@ -208,7 +222,7 @@ async function handlePublish() {
               </NSpace>
               <NSpace :size="6">
                 <NButton
-                  v-if="diag.instanceId"
+                  v-if="diag.instanceId && !diag.instanceId.startsWith('override:')"
                   size="tiny"
                   secondary
                   @click="navigateTo(`/modules/${diag.instanceId}`, { tab: 'args' })"
@@ -216,7 +230,7 @@ async function handlePublish() {
                   去填参数
                 </NButton>
                 <NButton
-                  v-if="diag.instanceId && diag.line"
+                  v-if="diag.instanceId && !diag.instanceId.startsWith('override:') && diag.line"
                   size="tiny"
                   type="primary"
                   @click="jumpToDiagnostic(diag)"
@@ -255,18 +269,24 @@ async function handlePublish() {
             "
           >
             <span style="font-size: 12.5px">
-              <strong>{{ diag.instanceAlias }}</strong> 第 {{ diag.line }} 行：{{ diag.message }}
+              <strong>{{ diag.instanceAlias }}</strong>
+              <template v-if="diag.line"> 第 {{ diag.line }} 行</template>：{{ diag.message }}
             </span>
             <NSpace :size="6">
               <NButton
-                v-if="diag.instanceId && diag.line"
+                v-if="diag.instanceId && !diag.instanceId.startsWith('override:') && diag.line"
                 size="tiny"
                 tertiary
                 @click="jumpToDiagnostic(diag)"
               >
                 看第 {{ diag.line }} 行
               </NButton>
-              <NButton size="tiny" tertiary @click="navigateTo('/system', { tab: 'policies' })">
+              <NButton
+                v-if="diag.code === 'UNKNOWN_POLICY'"
+                size="tiny"
+                tertiary
+                @click="navigateTo('/system', { tab: 'policies' })"
+              >
                 管理常用策略
               </NButton>
             </NSpace>

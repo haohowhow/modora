@@ -31,8 +31,8 @@ const tokenReveal = ref({ show: false, title: '', value: '', desc: '' })
 const rotatingToken = ref(false)
 
 watch(
-  () => [route.value.id, route.value.query.tab, store.subscriptions.value.length] as const,
-  ([idParam, tabParam]) => {
+  () => [route.value.id, store.subscriptions.value.length] as const,
+  ([idParam]) => {
     const subs = store.subscriptions.value
     if (subs.length === 0) {
       activeSubId.value = ''
@@ -43,7 +43,13 @@ watch(
     } else if (!activeSubId.value || !subs.some((s) => s.id === activeSubId.value)) {
       activeSubId.value = subs[0].id
     }
+  },
+  { immediate: true },
+)
 
+watch(
+  () => route.value.query.tab,
+  (tabParam) => {
     if (
       tabParam === 'members' ||
       tabParam === 'overrides' ||
@@ -56,6 +62,13 @@ watch(
   },
   { immediate: true },
 )
+
+function setSubTab(tab: 'members' | 'overrides' | 'scripts' | 'publish' | 'releases') {
+  activeTab.value = tab
+  if (currentSub.value) {
+    navigateTo(`/subscriptions/${currentSub.value.id}`, { tab })
+  }
+}
 
 const currentSub = computed(
   () => store.subscriptions.value.find((s) => s.id === activeSubId.value) ?? null,
@@ -127,6 +140,8 @@ async function handleCopyMaskedUrl() {
   const ok = await copyTextToClipboard(currentSub.value.downloadUrlPreview)
   if (ok) {
     message.info('已复制链接预览（如需用于 Surge 的完整私密链接，请点击右侧重置链接）')
+  } else {
+    message.warning('自动复制失败，请手动选中链接复制')
   }
 }
 
@@ -343,18 +358,18 @@ function handleSubscriptionCreated(payload: {
         自动更新已暂停，需要你手动点「检查并发布」才会推送新内容给手机。
       </NAlert>
 
-      <NTabs v-model:value="activeTab" type="line">
+      <NTabs :value="activeTab" type="line" @update:value="setSubTab">
         <NTabPane name="members" :tab="`包含的模块 (${currentSub.members.length})`">
           <SubscriptionMembersTab
             :subscription="currentSub"
-            @go-publish="activeTab = 'publish'"
+            @go-publish="setSubTab('publish')"
           />
         </NTabPane>
 
         <NTabPane name="overrides" :tab="`本地覆写 (${(currentSub.overrides ?? []).length})`">
           <SubscriptionOverridesTab
             :subscription="currentSub"
-            @go-publish="activeTab = 'publish'"
+            @go-publish="setSubTab('publish')"
           />
         </NTabPane>
 
@@ -365,7 +380,7 @@ function handleSubscriptionCreated(payload: {
         <NTabPane name="publish" tab="检查并发布">
           <SubscriptionPublishTab
             :subscription="currentSub"
-            @published="activeTab = 'releases'"
+            @published="setSubTab('releases')"
           />
         </NTabPane>
 

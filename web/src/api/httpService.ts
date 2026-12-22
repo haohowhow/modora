@@ -404,7 +404,7 @@ export function createHttpService(): ModoraApi {
     },
 
     listAuditEvents() {
-      return req<AuditEventRecord[]>('/api/v1/audit-events')
+      return req<AuditEventRecord[]>('/api/v1/audit-events?limit=200')
     },
 
     getUnattendedStatus() {

@@ -60,14 +60,15 @@ func NewDirectBackend(ctx context.Context, opts DirectOptions) (*DirectBackend, 
 	if strings.TrimSpace(opts.DBPath) == "" {
 		return nil, usageError("MODORA_DB or --db must not be empty")
 	}
-	if opts.KeyFile != "" {
-		ks := auth.ValidateKeyFile(opts.KeyFile)
-		if !ks.Valid {
-			return nil, &CLIError{
-				Code:     "INVALID_KEY_FILE",
-				Message:  fmt.Sprintf("invalid MODORA_KEY_FILE %q: %s", opts.KeyFile, ks.Error),
-				ExitCode: ExitError,
-			}
+	if strings.TrimSpace(opts.KeyFile) == "" {
+		return nil, usageError("MODORA_KEY_FILE or --key-file is required in --direct mode to prevent ephemeral-key data loss")
+	}
+	ks := auth.ValidateKeyFile(opts.KeyFile)
+	if !ks.Valid {
+		return nil, &CLIError{
+			Code:     "INVALID_KEY_FILE",
+			Message:  fmt.Sprintf("invalid MODORA_KEY_FILE %q: %s", opts.KeyFile, ks.Error),
+			ExitCode: ExitError,
 		}
 	}
 	box, err := secret.Load(opts.KeyFile)
@@ -157,6 +158,9 @@ func NewDirectBackend(ctx context.Context, opts DirectOptions) (*DirectBackend, 
 }
 
 func (b *DirectBackend) Close() error {
+	if b.releaseSvc != nil {
+		b.releaseSvc.WaitNotifications(2 * time.Second)
+	}
 	if b.store != nil {
 		return b.store.Close()
 	}
@@ -181,6 +185,25 @@ func (b *DirectBackend) requireScope(scope auth.Scope) error {
 	}
 	if !b.scopes[scope] {
 		return forbiddenError("API token is missing required scope: " + string(scope))
+	}
+	return nil
+}
+
+func (b *DirectBackend) requireAllScopes(scopes ...auth.Scope) error {
+	for _, s := range scopes {
+		if err := b.requireScope(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateDirectPagination(limit, offset, maxLimit int) error {
+	if limit < 0 || limit > maxLimit {
+		return usageError("limit must be an integer between 1 and %d", maxLimit)
+	}
+	if offset < 0 {
+		return usageError("offset must be a non-negative integer")
 	}
 	return nil
 }
@@ -245,6 +268,9 @@ func (b *DirectBackend) Meta(ctx context.Context) (MetaInfo, error) {
 
 func (b *DirectBackend) ListModules(ctx context.Context, filter release.ModuleFilter) ([]release.ModuleInstance, int, error) {
 	if err := b.requireScope(auth.ScopeRead); err != nil {
+		return nil, 0, err
+	}
+	if err := validateDirectPagination(filter.Limit, filter.Offset, 200); err != nil {
 		return nil, 0, err
 	}
 	items, total, err := b.releaseSvc.ListModulesFiltered(b.withAuditCtx(ctx), filter)
@@ -379,12 +405,17 @@ func (b *DirectBackend) UpdateSubscription(ctx context.Context, id string, in Up
 	if err := b.requireScope(auth.ScopeWriteDraft); err != nil {
 		return release.Subscription{}, err
 	}
+	if in.AutoPublishPolicy != nil && *in.AutoPublishPolicy == "safe" {
+		if err := b.requireScope(auth.ScopePublish); err != nil {
+			return release.Subscription{}, err
+		}
+	}
 	item, err := b.releaseSvc.UpdateSubscription(b.withAuditCtx(ctx), b.actor, id, in.Name, in.Platform, in.CoreVersion, in.AutoPublishPolicy)
 	return item, wrapReleaseError(err)
 }
 
 func (b *DirectBackend) RotateSubscriptionToken(ctx context.Context, id string) (release.RotateTokenResponse, error) {
-	if err := b.requireScope(auth.ScopeWriteDraft); err != nil {
+	if err := b.requireScope(auth.ScopePublish); err != nil {
 		return release.RotateTokenResponse{}, err
 	}
 	resp, err := b.releaseSvc.RotateSubscriptionToken(b.withAuditCtx(ctx), b.actor, id)
@@ -464,12 +495,15 @@ func (b *DirectBackend) ListReleases(ctx context.Context, id string, limit, offs
 	if err := b.requireScope(auth.ScopeRead); err != nil {
 		return nil, 0, err
 	}
+	if err := validateDirectPagination(limit, offset, 200); err != nil {
+		return nil, 0, err
+	}
 	items, total, err := b.releaseSvc.ListReleasesPaged(b.withAuditCtx(ctx), id, limit, offset)
 	return items, total, wrapReleaseError(err)
 }
 
 func (b *DirectBackend) TogglePinRelease(ctx context.Context, id, releaseID string) (release.ReleaseRecord, error) {
-	if err := b.requireScope(auth.ScopeWriteDraft); err != nil {
+	if err := b.requireScope(auth.ScopePublish); err != nil {
 		return release.ReleaseRecord{}, err
 	}
 	item, err := b.releaseSvc.TogglePinRelease(b.withAuditCtx(ctx), b.actor, id, releaseID)
@@ -520,12 +554,19 @@ func (b *DirectBackend) ListTokens(ctx context.Context) ([]auth.TokenRecord, err
 }
 
 func (b *DirectBackend) CreateToken(ctx context.Context, name string, scopes []string, expiresInDays *int) (CreateTokenResult, error) {
-	if err := b.requireScope(auth.ScopeWriteDraft); err != nil {
+	if err := b.requireAllScopes(auth.ScopeRead, auth.ScopeWriteDraft, auth.ScopePublish, auth.ScopeRollback); err != nil {
 		return CreateTokenResult{}, err
+	}
+	if b.scoped {
+		for _, s := range scopes {
+			if !b.scopes[auth.Scope(strings.TrimSpace(s))] {
+				return CreateTokenResult{}, forbiddenError("API token cannot grant scope it does not possess: " + strings.TrimSpace(s))
+			}
+		}
 	}
 	rec, rawSecret, err := b.authSvc.CreateAPIToken(b.withAuditCtx(ctx), b.actor, name, scopes, expiresInDays)
 	if err != nil {
-		if errors.Is(err, auth.ErrInvalidTokenName) || errors.Is(err, auth.ErrInvalidTokenScopes) {
+		if errors.Is(err, auth.ErrInvalidTokenName) || errors.Is(err, auth.ErrInvalidTokenScopes) || errors.Is(err, auth.ErrInvalidTokenExpiry) {
 			return CreateTokenResult{}, &CLIError{
 				Code:     "INVALID_TOKEN_REQUEST",
 				Message:  err.Error(),
@@ -539,7 +580,7 @@ func (b *DirectBackend) CreateToken(ctx context.Context, name string, scopes []s
 }
 
 func (b *DirectBackend) RevokeToken(ctx context.Context, id string) (auth.TokenRecord, error) {
-	if err := b.requireScope(auth.ScopeWriteDraft); err != nil {
+	if err := b.requireAllScopes(auth.ScopeRead, auth.ScopeWriteDraft, auth.ScopePublish, auth.ScopeRollback); err != nil {
 		return auth.TokenRecord{}, err
 	}
 	rec, err := b.authSvc.RevokeAPIToken(b.withAuditCtx(ctx), b.actor, id)
@@ -566,7 +607,7 @@ func (b *DirectBackend) GetNotificationConfig(ctx context.Context) (release.Noti
 }
 
 func (b *DirectBackend) UpdateNotificationConfig(ctx context.Context, req release.UpdateNotificationConfigRequest) (release.NotificationConfigView, error) {
-	if err := b.requireScope(auth.ScopeWriteDraft); err != nil {
+	if err := b.requireScope(auth.ScopePublish); err != nil {
 		return release.NotificationConfigView{}, err
 	}
 	view, err := b.releaseSvc.UpdateNotificationConfig(b.withAuditCtx(ctx), b.actor, req)
@@ -574,7 +615,7 @@ func (b *DirectBackend) UpdateNotificationConfig(ctx context.Context, req releas
 }
 
 func (b *DirectBackend) TestNotification(ctx context.Context) ([]notify.ChannelResult, error) {
-	if err := b.requireScope(auth.ScopeWriteDraft); err != nil {
+	if err := b.requireScope(auth.ScopePublish); err != nil {
 		return nil, err
 	}
 	res, err := b.releaseSvc.TestNotification(b.withAuditCtx(ctx), b.actor)
@@ -593,7 +634,7 @@ func (b *DirectBackend) GetUnattendedStatus(ctx context.Context) (unattended.Sta
 }
 
 func (b *DirectBackend) SetUnattendedEnabled(ctx context.Context, enabled bool) (unattended.Status, error) {
-	if err := b.requireScope(auth.ScopeWriteDraft); err != nil {
+	if err := b.requireScope(auth.ScopePublish); err != nil {
 		return unattended.Status{}, err
 	}
 	st, err := b.unattSvc.SetEnabled(b.withAuditCtx(ctx), enabled, b.actor)
@@ -607,8 +648,11 @@ func (b *DirectBackend) ListUnattendedRuns(ctx context.Context, limit int) ([]un
 	if err := b.requireScope(auth.ScopeRead); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
+	if limit == 0 {
 		limit = 20
+	}
+	if limit < 1 || limit > 100 {
+		return nil, usageError("limit must be an integer between 1 and 100")
 	}
 	runs, err := b.unattSvc.ListRuns(b.withAuditCtx(ctx), limit)
 	if err != nil {
@@ -621,7 +665,7 @@ func (b *DirectBackend) ListUnattendedRuns(ctx context.Context, limit int) ([]un
 }
 
 func (b *DirectBackend) TriggerUnattendedRun(ctx context.Context) (unattended.Run, error) {
-	if err := b.requireScope(auth.ScopeWriteDraft); err != nil {
+	if err := b.requireScope(auth.ScopePublish); err != nil {
 		return unattended.Run{}, err
 	}
 	run, err := b.unattSvc.RunOnce(b.withAuditCtx(ctx), unattended.TriggerManual)
@@ -672,6 +716,9 @@ func (b *DirectBackend) GetUnattendedRun(ctx context.Context, id string) (Unatte
 
 func (b *DirectBackend) ListAuditEvents(ctx context.Context, filter release.AuditFilter) ([]release.AuditEventRecord, int, error) {
 	if err := b.requireScope(auth.ScopeRead); err != nil {
+		return nil, 0, err
+	}
+	if err := validateDirectPagination(filter.Limit, filter.Offset, 200); err != nil {
 		return nil, 0, err
 	}
 	events, total, err := b.releaseSvc.ListAuditEventsFiltered(b.withAuditCtx(ctx), filter)

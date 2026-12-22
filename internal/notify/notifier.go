@@ -214,7 +214,15 @@ func postJSON(ctx context.Context, client *http.Client, channel, targetURL strin
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return ChannelResult{Channel: channel, Success: false, Error: err.Error()}
+		unwrapped := err
+		for {
+			var urlErr *url.Error
+			if !errors.As(unwrapped, &urlErr) || urlErr.Err == nil {
+				break
+			}
+			unwrapped = urlErr.Err
+		}
+		return ChannelResult{Channel: channel, Success: false, Error: unwrapped.Error()}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))

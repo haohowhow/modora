@@ -74,6 +74,10 @@ func main() {
 			os.Exit(1)
 		}
 	case "serve":
+		if len(os.Args) > 2 && (os.Args[2] == "-h" || os.Args[2] == "--help") {
+			fmt.Println("usage: modora serve (starts HTTP server, embedded Web UI, and unattended scheduler)")
+			return
+		}
 		if err := runServe(logger); err != nil {
 			logger.Error("server exited with error", "error", err)
 			os.Exit(1)
@@ -213,11 +217,12 @@ func runBackup(args []string, logger *slog.Logger) error {
 			return fmt.Errorf("create backup directory %q: %w", dir, err)
 		}
 	}
-	tmpPlainFile, err := os.CreateTemp(dir, ".modora-plain-*.db")
+	tmpPlainFile, err := os.CreateTemp("", ".modora-plain-*.db")
 	if err != nil {
 		return fmt.Errorf("create temp plaintext snapshot: %w", err)
 	}
 	tmpPlain := tmpPlainFile.Name()
+	_ = os.Chmod(tmpPlain, 0o600)
 	_ = tmpPlainFile.Close()
 	_ = os.Remove(tmpPlain)
 	defer func() { _ = os.Remove(tmpPlain) }()
@@ -370,11 +375,11 @@ func runRestore(args []string, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("restore validation failed: %w", err)
 	}
-	_ = os.Remove(cfg.DBPath + "-wal")
-	_ = os.Remove(cfg.DBPath + "-shm")
 	if err := os.Rename(tmpPath, cfg.DBPath); err != nil {
 		return fmt.Errorf("replace database file: %w", err)
 	}
+	_ = os.Remove(cfg.DBPath + "-wal")
+	_ = os.Remove(cfg.DBPath + "-shm")
 	cleanup = false
 	logger.Info("restore completed", "db", cfg.DBPath, "schema_version", report.SchemaVersion, "instances", report.InstanceCount, "subscriptions", report.SubscriptionCount)
 	return nil
@@ -455,7 +460,21 @@ func runMCP(logger *slog.Logger) error {
 		actor = "mcp"
 	}
 	logger.Info("modora mcp stdio server started", "actor", actor)
-	return mcpSrv.ServeStdio(ctx, os.Stdin, os.Stdout, actor, tokenInfo.Scopes)
+	validate := func(checkCtx context.Context) (string, []string, bool, error) {
+		tok, valid, verifyErr := authSvc.VerifyAPIToken(checkCtx, rawToken)
+		if verifyErr != nil {
+			return "", nil, false, verifyErr
+		}
+		if !valid {
+			return "", nil, false, nil
+		}
+		name := tok.Name
+		if name == "" {
+			name = "mcp"
+		}
+		return name, tok.Scopes, true, nil
+	}
+	return mcpSrv.ServeStdioWithValidator(ctx, os.Stdin, os.Stdout, validate)
 }
 
 func effectivePublicURL(cfg config.Config) string {
@@ -568,6 +587,7 @@ func runServe(logger *slog.Logger) error {
 	defer func() {
 		stop()
 		schedulerWG.Wait()
+		releaseSvc.WaitNotifications(3 * time.Second)
 	}()
 
 	mcpSrv := mcp.NewServer(releaseSvc, config.CurrentBuildInfo().Version)
@@ -589,6 +609,8 @@ func runServe(logger *slog.Logger) error {
 		Addr:              cfg.Listen,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	errCh := make(chan error, 1)

@@ -168,6 +168,7 @@ async function handleFileSelect(event: Event) {
     const parsed = parseModuleSource(fileContent.value)
     fileAlias.value = parsed.upstreamName !== '未命名模块' ? parsed.upstreamName : file.name
   }
+  input.value = ''
 }
 
 async function handleFileImport() {
@@ -203,7 +204,7 @@ async function handleFileImport() {
     preset="card"
     title="导入 Surge 模块"
     style="width: 680px; max-width: 95vw"
-    @update:show="emit('update:show', $event)"
+    @update:show="(v) => { if (!v) { urlLines = ''; batchResults = [] }; emit('update:show', v) }"
   >
     <NTabs v-model:value="activeTab" type="line" animated>
       <NTabPane name="url" tab="粘贴链接">

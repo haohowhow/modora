@@ -6,31 +6,20 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 var (
-	subPathSecretRE = regexp.MustCompile(`(/sub(?:-asset)?/)[^/\s?#]+`)
+	subPathSecretRE = regexp.MustCompile(`(/+sub(?:-asset)?/)[^/\s?#]+`)
 	rawTokenRE      = regexp.MustCompile(`\b(sub_tok_|mod_tok_|sess_)[0-9a-fA-F]+\b`)
 )
 
-// RedactPath replaces the token segment in /sub/<token>/... and /sub-asset/<token>/... paths.
+// RedactPath replaces token segments in /sub/<token>/... and /sub-asset/<token>/...
+// paths, including malformed variants such as //sub/<token>/ or /x/../sub/<token>/.
 func RedactPath(rawPath string) string {
-	for _, prefix := range []string{"/sub-asset/", "/sub/"} {
-		if strings.HasPrefix(rawPath, prefix) {
-			rest := rawPath[len(prefix):]
-			if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-				return prefix + "[REDACTED]" + rest[slash:]
-			}
-			if rest != "" {
-				return prefix + "[REDACTED]"
-			}
-		}
-	}
-	return rawPath
+	return RedactSecrets(rawPath)
 }
 
 // RedactSecrets masks /sub/<token>/ paths and known Modora token prefixes in log strings.

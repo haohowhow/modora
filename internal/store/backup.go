@@ -208,14 +208,13 @@ func (s *Store) Backup(ctx context.Context, destPath string) error {
 		return fmt.Errorf("chmod backup: %w", err)
 	}
 
-	checkStore, err := Open(tmpPath)
+	checkDB, err := sql.Open("sqlite", "file:"+tmpPath+"?mode=ro&immutable=1")
 	if err != nil {
 		return fmt.Errorf("open backup snapshot for verification: %w", err)
 	}
+	checkStore := &Store{db: checkDB}
 	checkErr := checkStore.IntegrityCheck(ctx)
 	_ = checkStore.Close()
-	_ = os.Remove(tmpPath + "-wal")
-	_ = os.Remove(tmpPath + "-shm")
 	if checkErr != nil {
 		return fmt.Errorf("backup snapshot failed integrity check: %w", checkErr)
 	}
@@ -259,10 +258,11 @@ func InspectBackupOrDB(ctx context.Context, dbPath string, box *secret.Box) (Ver
 		report.KeyValid = true
 	}
 
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_ = st.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM instances WHERE archived_at IS NULL`).Scan(&report.InstanceCount)
 	_ = st.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM subscriptions`).Scan(&report.SubscriptionCount)
-	_ = st.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM tokens WHERE kind = 'subscription' AND revoked_at IS NULL`).Scan(&report.ActiveSubscriptionTokens)
-	_ = st.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM tokens WHERE kind = 'api' AND revoked_at IS NULL`).Scan(&report.ActiveAPITokens)
+	_ = st.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM tokens WHERE kind = 'subscription' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)`, now).Scan(&report.ActiveSubscriptionTokens)
+	_ = st.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM tokens WHERE kind = 'api' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)`, now).Scan(&report.ActiveAPITokens)
 
 	rows, err := st.db.QueryContext(ctx, `
 SELECT s.slug, r.seq, r.sha256
