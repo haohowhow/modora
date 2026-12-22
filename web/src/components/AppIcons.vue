@@ -57,10 +57,8 @@ withDefaults(
     style="display: inline-block; flex-shrink: 0"
   >
     <template v-if="name === 'logo'">
-      <rect x="3" y="3" width="8" height="8" rx="2" />
-      <rect x="13" y="3" width="8" height="8" rx="2" />
-      <rect x="3" y="13" width="8" height="8" rx="2" />
-      <path d="M13 17h8M17 13v8" />
+      <path d="M4.5 19.5V5.5l7.5 7 7.5-7v14" />
+      <path d="M12 16l2.2 2.2L12 20.4l-2.2-2.2Z" />
     </template>
     <template v-else-if="name === 'dashboard'">
       <rect x="3" y="3" width="7" height="9" rx="1.5" />

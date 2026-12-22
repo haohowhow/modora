@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSpace, NText, useMessage } from 'naive-ui'
 import { ApiError } from '../api'
-import AppIcons from './AppIcons.vue'
+import BrandIcon from './BrandIcon.vue'
 import { useModoraStore } from '../composables/useModoraStore'
 import { navigateTo } from '../composables/useRouter'
 
@@ -51,20 +51,7 @@ async function handleLogin() {
     <NCard style="width: 400px; max-width: 100%">
       <NSpace vertical :size="16">
         <NSpace align="center" :size="12">
-          <div
-            style="
-              width: 38px;
-              height: 38px;
-              border-radius: 10px;
-              display: flex;
-              align-items: center;
-              justify-content: center;
-              background: var(--modora-accent-soft);
-              color: var(--modora-accent);
-            "
-          >
-            <AppIcons name="logo" :size="20" />
-          </div>
+          <BrandIcon :size="40" />
           <div>
             <div style="font-size: 18px; font-weight: 700">欢迎使用 Modora</div>
             <NText depth="3" style="font-size: 12.5px">把多个 Surge 模块合成一个，手机一次安装长期更新</NText>

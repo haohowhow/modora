@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -34,7 +35,8 @@ func TestHealthReadyAndMetaEndpoints(t *testing.T) {
 		},
 		Store: st,
 		WebAssets: fstest.MapFS{
-			"index.html": {Data: []byte("<!doctype html><html><body>Modora</body></html>")},
+			"index.html":  {Data: []byte("<!doctype html><html><body>Modora</body></html>")},
+			"favicon.svg": {Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`)},
 		},
 	})
 
@@ -91,5 +93,18 @@ func TestHealthReadyAndMetaEndpoints(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET / status = %d, want 200", rec.Code)
+	}
+
+	// 6. Static public icon asset served directly without SPA rewrite
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/favicon.svg", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /favicon.svg status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "image/svg+xml") {
+		t.Errorf("GET /favicon.svg Content-Type = %q, want image/svg+xml", ct)
+	}
+	if !strings.HasPrefix(rec.Body.String(), "<svg") {
+		t.Errorf("GET /favicon.svg body = %q, want SVG prefix", rec.Body.String())
 	}
 }

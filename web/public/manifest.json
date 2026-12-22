@@ -1,0 +1,23 @@
+{
+  "name": "Modora",
+  "short_name": "Modora",
+  "description": "面向 Surge 的自托管 .sgmodule 模块聚合、确定性编译与原子发布平台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

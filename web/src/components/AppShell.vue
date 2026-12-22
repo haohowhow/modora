@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { NBadge, NButton, NDrawer, NDrawerContent, NSpace, NTag, NText, useMessage } from 'naive-ui'
 import AppIcons, { type IconName } from './AppIcons.vue'
+import BrandIcon from './BrandIcon.vue'
 import ImportModuleModal from './ImportModuleModal.vue'
 import { useBreakpoint } from '../composables/useBreakpoint'
 import { useModoraStore } from '../composables/useModoraStore'
@@ -103,20 +104,7 @@ async function handleLockPreview() {
           "
           @click="go('/overview')"
         >
-          <div
-            style="
-              width: 34px;
-              height: 34px;
-              border-radius: 9px;
-              display: flex;
-              align-items: center;
-              justify-content: center;
-              background: var(--modora-accent-soft);
-              color: var(--modora-accent);
-            "
-          >
-            <AppIcons name="logo" :size="19" />
-          </div>
+          <BrandIcon :size="34" />
           <div>
             <div style="font-size: 16px; font-weight: 700; line-height: 1.2">Modora</div>
             <NText depth="3" style="font-size: 11.5px">Surge 模块合集管理</NText>
@@ -207,6 +195,7 @@ async function handleLockPreview() {
               <AppIcons name="menu" :size="18" />
             </template>
           </NButton>
+          <BrandIcon v-if="isMobile" :size="24" />
           <NText v-if="isMobile" strong style="font-size: 16px">Modora</NText>
           <NTag
             size="small"
@@ -270,7 +259,13 @@ async function handleLockPreview() {
 
     <!-- Mobile Navigation Drawer -->
     <NDrawer v-model:show="mobileMenuOpen" placement="left" :width="250">
-      <NDrawerContent title="Modora" closable>
+      <NDrawerContent closable>
+        <template #header>
+          <NSpace align="center" :size="8">
+            <BrandIcon :size="24" />
+            <span>Modora</span>
+          </NSpace>
+        </template>
         <div style="display: flex; flex-direction: column; gap: 6px">
           <div
             v-for="item in navItems"

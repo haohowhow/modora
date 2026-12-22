@@ -1,3 +1,7 @@
+<p>
+  <img src="web/public/favicon.svg" alt="Modora 图标" width="64" height="64" />
+</p>
+
 # Modora
 
 **面向 Surge 的自托管 `.sgmodule` 模块聚合、确定性编译与原子发布平台。**
