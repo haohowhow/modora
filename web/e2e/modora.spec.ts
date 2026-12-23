@@ -334,7 +334,7 @@ test.describe('Modora full-stack E2E (real bin/modora + embedded web UI)', () =>
     await page.goto(baseUrl)
     await page.getByPlaceholder('请输入管理员密码').fill(adminPassword)
     await page.getByRole('button', { name: '进入控制台' }).click()
-    await expect(page.getByText('欢迎回来')).toBeVisible()
+    await expect(page.getByRole('heading', { name: '欢迎回来' })).toBeVisible()
 
     // Use the fixed mobile bottom navigation and check Modules card layout.
     const bottomNav = page.getByRole('navigation', { name: '主导航' })
