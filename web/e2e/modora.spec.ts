@@ -361,4 +361,91 @@ test.describe('Modora full-stack E2E (real bin/modora + embedded web UI)', () =>
     const relOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(relOverflow).toBeLessThanOrEqual(4)
   })
+
+  test('module library uses #!name and parameter page renders decoded docs, quick picks, and line popover cleanly', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const consoleErrors: string[] = []
+    page.on('pageerror', (err) => consoleErrors.push(err.message))
+
+    await page.goto(baseUrl)
+    await page.getByPlaceholder('请输入管理员密码').fill(adminPassword)
+    await page.getByRole('button', { name: '进入控制台' }).click()
+    await expect(page.getByRole('heading', { name: '欢迎回来' })).toBeVisible()
+
+    const scriptLines = Array.from(
+      { length: 16 },
+      (_, idx) =>
+        `s_${idx + 1} = type=http-response,script-path=https://example.com/${idx + 1}.js,argument="s={{{Splash}}}&f={{{Feed.AD}}}&l={{{LogLevel}}}"`,
+    ).join('\n')
+    const rawContent = [
+      '#!name=📺 BiliBili: 🛡️ ADBlock',
+      '#!desc=哔哩哔哩：去广告\\n自定义去除界面元素',
+      '#!arguments=Splash:true,Feed.AD:true,LogLevel:WARN',
+      '#!arguments-desc=Splash: [开屏] 去除广告\\n是否启用此处修改\\n\\nFeed.AD: [推荐] 去除广告\\n是否启用此处修改\\n\\nLogLevel: [调试] 日志等级\\n├ WARN: 警告\\n└ DEBUG: 调试',
+      '[Script]',
+      scriptLines,
+    ].join('\n')
+
+    const importStatus = await page.evaluate(async (raw) => {
+      const csrfCookie = document.cookie
+        .split(';')
+        .map((s) => s.trim())
+        .find((s) => s.startsWith('modora_csrf='))
+      const csrf = csrfCookie ? decodeURIComponent(csrfCookie.slice('modora_csrf='.length)) : ''
+      const res = await fetch('/api/v1/modules', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+        },
+        body: JSON.stringify({
+          kind: 'file',
+          alias: 'bilibili-adblock-2',
+          sourceLabel: 'bilibili-adblock-2.sgmodule',
+          rawContent: raw,
+        }),
+      })
+      return res.status
+    }, rawContent)
+    expect(importStatus).toBe(201)
+
+    await page.reload()
+    await expect(page.getByRole('heading', { name: '欢迎回来' })).toBeVisible()
+    await page.getByText('模块库').first().click()
+    await expect(page.getByRole('heading', { name: '模块库' })).toBeVisible()
+
+    const biliBtn = page.getByRole('button', { name: '📺 BiliBili: 🛡️ ADBlock' })
+    await expect(biliBtn).toBeVisible()
+    const biliRow = page.locator('tbody tr', { hasText: '📺 BiliBili: 🛡️ ADBlock' }).first()
+    await expect(biliRow).not.toContainText('\\n')
+    await expect(biliRow.getByText('bilibili-adblock-2', { exact: true })).toHaveCount(0)
+
+    await biliBtn.click()
+    await expect(page.getByRole('heading', { name: '📺 BiliBili: 🛡️ ADBlock' })).toBeVisible()
+    const argsPane = page.locator('.n-tab-pane').first()
+    await expect(argsPane).not.toContainText('\\n')
+    await expect(argsPane.getByText('[开屏] 去除广告')).toBeVisible()
+    await expect(argsPane.getByText('[推荐] 去除广告')).toBeVisible()
+    await expect(argsPane.getByText('Feed.AD', { exact: true })).toBeVisible()
+
+    const splashLabel = argsPane.locator('.modora-arg-name', { hasText: 'Splash' }).first()
+    const splashBox = await splashLabel.boundingBox()
+    expect(splashBox).not.toBeNull()
+    expect(splashBox!.width).toBeGreaterThan(30)
+    expect(splashBox!.height).toBeLessThan(40)
+
+    const refTrigger = argsPane.getByRole('button', { name: /引用 16 处（第 6–21 行）/ }).first()
+    await expect(refTrigger).toBeVisible()
+    await refTrigger.click()
+    await page.locator('.n-popover').getByRole('button', { name: '第 6 行' }).click()
+    await expect(page.getByText('模块原始文件')).toBeVisible()
+
+    await page.locator('.n-tabs-tab', { hasText: '参数设置' }).click()
+    const logLevelCard = argsPane.locator('.n-card', { hasText: 'LogLevel' }).first()
+    await logLevelCard.getByRole('button', { name: 'DEBUG', exact: true }).click()
+    await page.getByRole('button', { name: '保存参数' }).click()
+    await expect(page.getByText('参数已保存').first()).toBeVisible()
+
+    expect(consoleErrors).toEqual([])
+  })
 })

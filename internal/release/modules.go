@@ -167,6 +167,43 @@ func parseArgumentDefs(raw string) []ArgumentDef {
 	return defs
 }
 
+func convertSurgeArgumentDefs(defs []surge.ArgumentDef) []ArgumentDef {
+	out := make([]ArgumentDef, 0, len(defs))
+	for _, def := range defs {
+		refs := def.ReferencedLines
+		if refs == nil {
+			refs = []int{}
+		}
+		out = append(out, ArgumentDef{
+			Name:               def.Name,
+			DefaultValue:       def.DefaultValue,
+			HasDefault:         def.HasDefault,
+			ReferencedLines:    refs,
+			Required:           def.Required,
+			SuggestedSensitive: def.SuggestedSensitive,
+		})
+	}
+	return out
+}
+
+func argumentDefsFromRaw(raw string, fallbackJSON string) []ArgumentDef {
+	if raw != "" {
+		return convertSurgeArgumentDefs(surge.Parse(raw).ArgumentDefs)
+	}
+	return parseArgumentDefs(fallbackJSON)
+}
+
+func (s *Service) moduleArgumentDefsFromRow(row moduleRow) ([]ArgumentDef, error) {
+	if len(row.AcceptedRawEnc) > 0 {
+		raw, err := s.decryptString(row.AcceptedRawEnc)
+		if err != nil {
+			return nil, internalError(err)
+		}
+		return argumentDefsFromRaw(raw, row.AcceptedArgsJSON), nil
+	}
+	return parseArgumentDefs(row.AcceptedArgsJSON), nil
+}
+
 func parseMetadata(raw string) moduleMetadata {
 	var meta moduleMetadata
 	if strings.TrimSpace(raw) != "" {
@@ -250,7 +287,7 @@ func (s *Service) hydrateModuleWith(ctx context.Context, q dbQueryer, row module
 		Revision:      row.Revision,
 		SHA256:        row.AcceptedSHA,
 		RawContent:    acceptedRaw,
-		ArgumentDefs:  parseArgumentDefs(row.AcceptedArgsJSON),
+		ArgumentDefs:  argumentDefsFromRaw(acceptedRaw, row.AcceptedArgsJSON),
 		CustomValues:  customValues,
 		SensitiveArgs: sensitive,
 		CheckedAt:     normalizeTime(row.CheckedAt),
@@ -826,7 +863,10 @@ func (s *Service) GetModuleArguments(ctx context.Context, id string) ([]Argument
 	if err != nil {
 		return nil, err
 	}
-	defs := parseArgumentDefs(row.AcceptedArgsJSON)
+	defs, err := s.moduleArgumentDefsFromRow(row)
+	if err != nil {
+		return nil, err
+	}
 	custom, err := s.loadCustomValues(ctx, id)
 	if err != nil {
 		return nil, err
@@ -887,7 +927,10 @@ func (s *Service) PatchModuleArguments(ctx context.Context, actor, id string, re
 	if err != nil {
 		return PatchArgumentsResponse{}, err
 	}
-	defs := parseArgumentDefs(row.AcceptedArgsJSON)
+	defs, err := s.moduleArgumentDefsFromRow(row)
+	if err != nil {
+		return PatchArgumentsResponse{}, err
+	}
 	declared := make(map[string]bool, len(defs))
 	for _, def := range defs {
 		declared[def.Name] = true

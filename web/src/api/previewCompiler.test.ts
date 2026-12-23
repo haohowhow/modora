@@ -189,4 +189,33 @@ describe('previewCompiler', () => {
     expect(preview.artifact).toContain('[Panel]')
     expect(preview.artifact).toContain('[SSID Setting]')
   })
+
+  it('parses and renders dotted, hyphenated, and unicode argument names while rejecting invalid chars', () => {
+    const raw = [
+      '#!name=BiliStyle',
+      '#!arguments=Feed.AD:true,log-level:WARN,隐藏顶栏推荐:0,1. 锁定频道:0',
+      '[Script]',
+      's1 = type=http-response,script-path=https://example.com/a.js,argument="a={{{Feed.AD}}}&b={{{log-level}}}&c={{{隐藏顶栏推荐}}}&d={{{1. 锁定频道}}}"',
+    ].join('\n')
+    const parsed = parseModuleSource(raw)
+    expect(parsed.invalidArgumentDecls).toHaveLength(0)
+    expect(parsed.argumentDefs.map((d) => d.name)).toEqual([
+      'Feed.AD',
+      'log-level',
+      '隐藏顶栏推荐',
+      '1. 锁定频道',
+    ])
+    expect(parsed.argumentDefs.every((d) => d.referencedLines[0] === 4)).toBe(true)
+
+    const rendered = renderModuleSource(raw, {
+      'Feed.AD': 'false',
+      'log-level': 'DEBUG',
+      '隐藏顶栏推荐': '1',
+    })
+    expect(rendered).toContain('argument="a=false&b=DEBUG&c=1&d=0"')
+
+    for (const bad of ['#!arguments=a=b:1', '#!arguments=bad{name:1', '#!arguments=bad}name:1']) {
+      expect(parseModuleSource(bad).invalidArgumentDecls.length).toBeGreaterThan(0)
+    }
+  })
 })

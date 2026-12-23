@@ -21,6 +21,7 @@ import { useModoraStore } from '../composables/useModoraStore'
 import { navigateTo } from '../composables/useRouter'
 import type { DiagnosticItem, Subscription, SubscriptionPreview } from '../types/domain'
 import { downloadTextFile, shortHash } from '../utils/format'
+import { getModuleDisplayName } from '../utils/moduleDisplay'
 
 const props = defineProps<{
   subscription: Subscription
@@ -97,6 +98,14 @@ const canPublish = computed(() => {
   if (!allRisksConfirmed.value) return false
   return true
 })
+
+function displayModuleAlias(instanceId?: string, fallback?: string): string {
+  if (instanceId) {
+    const mod = store.modulesById.value.get(instanceId)
+    if (mod) return getModuleDisplayName(mod)
+  }
+  return fallback || '模块检查'
+}
 
 function jumpToDiagnostic(diag: DiagnosticItem) {
   if (!diag.instanceId || diag.instanceId.startsWith('override:')) return
@@ -215,7 +224,7 @@ async function handlePublish() {
           >
             <NSpace align="center" justify="space-between" wrap>
               <NSpace align="center" :size="6">
-                <NText strong>{{ diag.instanceAlias || '模块检查' }}</NText>
+                <NText strong>{{ displayModuleAlias(diag.instanceId, diag.instanceAlias) }}</NText>
                 <NTag v-if="diag.line" size="tiny" type="warning" class="mono">
                   第 {{ diag.line }} 行
                 </NTag>
@@ -269,7 +278,7 @@ async function handlePublish() {
             "
           >
             <span style="font-size: 12.5px">
-              <strong>{{ diag.instanceAlias }}</strong>
+              <strong>{{ displayModuleAlias(diag.instanceId, diag.instanceAlias) }}</strong>
               <template v-if="diag.line"> 第 {{ diag.line }} 行</template>：{{ diag.message }}
             </span>
             <NSpace :size="6">

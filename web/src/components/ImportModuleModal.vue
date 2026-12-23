@@ -43,6 +43,7 @@ const textAlias = ref('')
 const textContent = ref('')
 
 const fileAlias = ref('')
+const fileAliasTouched = ref(false)
 const fileName = ref('')
 const fileContent = ref('')
 
@@ -164,9 +165,12 @@ async function handleFileSelect(event: Event) {
   if (!file) return
   fileName.value = file.name
   fileContent.value = await file.text()
-  if (!fileAlias.value.trim()) {
+  if (!fileAliasTouched.value) {
     const parsed = parseModuleSource(fileContent.value)
-    fileAlias.value = parsed.upstreamName !== '未命名模块' ? parsed.upstreamName : file.name
+    fileAlias.value =
+      parsed.upstreamName !== '未命名模块'
+        ? parsed.upstreamName
+        : file.name.replace(/\.(sgmodule|conf|txt|module)$/i, '')
   }
   input.value = ''
 }
@@ -186,6 +190,7 @@ async function handleFileImport() {
     })
     message.success(`已导入「${created.alias}」`)
     fileAlias.value = ''
+    fileAliasTouched.value = false
     fileName.value = ''
     fileContent.value = ''
     emit('update:show', false)
@@ -204,7 +209,7 @@ async function handleFileImport() {
     preset="card"
     title="导入 Surge 模块"
     style="width: 680px; max-width: 95vw"
-    @update:show="(v) => { if (!v) { urlLines = ''; batchResults = [] }; emit('update:show', v) }"
+    @update:show="(v) => { if (!v) { urlLines = ''; batchResults = []; fileAliasTouched = false }; emit('update:show', v) }"
   >
     <NTabs v-model:value="activeTab" type="line" animated>
       <NTabPane name="url" tab="粘贴链接">
@@ -363,7 +368,11 @@ async function handleFileImport() {
 
           <NForm label-placement="top" :show-feedback="false">
             <NFormItem label="模块名称">
-              <NInput v-model:value="fileAlias" placeholder="选文件后会自动识别" />
+              <NInput
+                v-model:value="fileAlias"
+                placeholder="留空或选文件后自动识别 #!name"
+                @update:value="fileAliasTouched = true"
+              />
             </NFormItem>
           </NForm>
 

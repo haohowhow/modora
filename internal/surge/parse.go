@@ -14,7 +14,7 @@ func Normalize(raw string) string {
 }
 
 var (
-	argumentNameRE = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+	argumentNameRE = regexp.MustCompile(`^[^\x00-\x1f\x7f{}:,"'\\=]+$`)
 	placeholderRE  = regexp.MustCompile(`\{\{\{([^{}]+)\}\}\}`)
 	sectionRE      = regexp.MustCompile(`^\[([^\]]+)\]$`)
 	sensitiveRE    = regexp.MustCompile(`(?i)(token|secret|password|apikey|api_key|cookie|auth)`)

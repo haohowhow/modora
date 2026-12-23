@@ -7,6 +7,7 @@ import {
   NCheckbox,
   NEmpty,
   NInput,
+  NPopover,
   NResult,
   NSpace,
   NSwitch,
@@ -22,7 +23,17 @@ import DiffViewer from '../components/DiffViewer.vue'
 import { computeDiff, renderModuleSource } from '../api'
 import { useModoraStore } from '../composables/useModoraStore'
 import { navigateTo, useRouter } from '../composables/useRouter'
+import type { ArgumentDef } from '../types/domain'
+import {
+  decodeSurgeText,
+  getQuickOptionsForArg,
+  parseArgumentsDesc,
+} from '../utils/argumentsDesc'
 import { formatLocalTime } from '../utils/format'
+import {
+  getModuleDisplayName,
+  getModuleSecondaryUpstreamName,
+} from '../utils/moduleDisplay'
 
 const store = useModoraStore()
 const { route } = useRouter()
@@ -52,6 +63,70 @@ const savingArgs = ref(false)
 const previewUseUnsaved = ref(true)
 const checkingUpdate = ref(false)
 const actingCandidate = ref(false)
+const descExpanded = ref(false)
+const argSearch = ref('')
+const argFilter = ref<'all' | 'modified' | 'required'>('all')
+
+const displayName = computed(() =>
+  moduleItem.value ? getModuleDisplayName(moduleItem.value) : '',
+)
+const secondaryUpstreamName = computed(() =>
+  moduleItem.value ? getModuleSecondaryUpstreamName(moduleItem.value) : '',
+)
+const formattedUpstreamDesc = computed(() =>
+  moduleItem.value ? decodeSurgeText(moduleItem.value.upstreamDesc) : '',
+)
+const parsedArgsDesc = computed(() =>
+  parseArgumentsDesc(
+    moduleItem.value?.argumentsDesc ?? '',
+    (moduleItem.value?.argumentDefs ?? []).map((d) => d.name),
+  ),
+)
+const isShortUnmatchedDesc = computed(() => {
+  const t = parsedArgsDesc.value.fullText
+  return t.length <= 220 && t.split('\n').length <= 4
+})
+const unmatchedDescPreview = computed(() =>
+  parsedArgsDesc.value.fullText.split('\n').slice(0, 4).join('\n'),
+)
+const modifiedArgCount = computed(() =>
+  (moduleItem.value?.argumentDefs ?? []).filter(
+    (d) => argModeMap.value[d.name] === 'custom',
+  ).length,
+)
+const requiredArgCount = computed(() =>
+  (moduleItem.value?.argumentDefs ?? []).filter(
+    (d) => !d.hasDefault && argModeMap.value[d.name] !== 'custom',
+  ).length,
+)
+const filteredArgumentDefs = computed(() => {
+  const mod = moduleItem.value
+  if (!mod) return []
+  const q = argSearch.value.trim().toLowerCase()
+  return mod.argumentDefs.filter((def) => {
+    if (argFilter.value === 'modified' && argModeMap.value[def.name] !== 'custom') return false
+    if (
+      argFilter.value === 'required' &&
+      (def.hasDefault || argModeMap.value[def.name] === 'custom')
+    ) {
+      return false
+    }
+    if (!q) return true
+    const doc = parsedArgsDesc.value.byArg[def.name]
+    return (
+      def.name.toLowerCase().includes(q) ||
+      Boolean(doc && doc.fullText.toLowerCase().includes(q))
+    )
+  })
+})
+
+function getEffectiveArgValue(def: ArgumentDef): string | undefined {
+  if (argModeMap.value[def.name] === 'custom') {
+    if (isStoredMasked(def.name)) return undefined
+    return argInputMap.value[def.name] ?? ''
+  }
+  return def.hasDefault ? def.defaultValue : undefined
+}
 
 function isStoredMasked(name: string): boolean {
   const mod = moduleItem.value
@@ -67,7 +142,10 @@ function syncFormFromModule() {
   const mod = moduleItem.value
   if (!mod) return
   editingAlias.value = false
-  aliasDraft.value = mod.alias
+  aliasDraft.value = getModuleDisplayName(mod)
+  descExpanded.value = false
+  argSearch.value = ''
+  argFilter.value = 'all'
   const nextModes: Record<string, 'inherit' | 'custom'> = {}
   const nextInputs: Record<string, string> = {}
   const nextSens: Record<string, boolean> = {}
@@ -330,18 +408,30 @@ async function handleDismissCandidate() {
             <NTag v-if="moduleItem.candidateUpdate" size="tiny" type="info">有新版本</NTag>
           </NSpace>
 
-          <NSpace v-if="!editingAlias" align="center" :size="10">
-            <h1 style="margin: 0; font-size: 20px; font-weight: 700">{{ moduleItem.alias }}</h1>
+          <NSpace v-if="!editingAlias" align="center" :size="10" wrap>
+            <h1 style="margin: 0; font-size: 20px; font-weight: 700; word-break: break-word">{{ displayName }}</h1>
             <NButton size="tiny" quaternary @click="editingAlias = true">改名</NButton>
           </NSpace>
-          <NSpace v-else align="center" :size="8">
-            <NInput v-model:value="aliasDraft" size="small" style="width: 240px" />
+          <NSpace v-else align="center" :size="8" wrap>
+            <NInput v-model:value="aliasDraft" size="small" style="width: 240px; max-width: 100%" />
+            <NButton
+              v-if="
+                moduleItem.upstreamName &&
+                moduleItem.upstreamName !== '未命名模块' &&
+                aliasDraft !== moduleItem.upstreamName
+              "
+              size="small"
+              secondary
+              @click="aliasDraft = moduleItem!.upstreamName"
+            >
+              使用原名
+            </NButton>
             <NButton size="small" type="primary" @click="saveAlias">保存</NButton>
             <NButton
               size="small"
               @click="
                 () => {
-                  aliasDraft = moduleItem!.alias
+                  aliasDraft = displayName
                   editingAlias = false
                 }
               "
@@ -350,8 +440,12 @@ async function handleDismissCandidate() {
             </NButton>
           </NSpace>
 
-          <NText depth="3" style="font-size: 12.5px">
-            {{ moduleItem.upstreamDesc || moduleItem.maskedUrl || moduleItem.sourceLabel }}
+          <NText v-if="secondaryUpstreamName" depth="3" style="font-size: 12px">
+            模块原名：{{ secondaryUpstreamName }}
+          </NText>
+
+          <NText depth="3" class="modora-desc-pre" style="font-size: 12.5px">
+            {{ formattedUpstreamDesc || moduleItem.maskedUrl || moduleItem.sourceLabel }}
           </NText>
         </div>
 
@@ -402,8 +496,64 @@ async function handleDismissCandidate() {
     <NTabs v-model:value="activeTab" type="line">
       <NTabPane name="args" tab="参数设置">
         <NSpace vertical :size="14">
-          <NAlert v-if="moduleItem.argumentsDesc" type="info" :show-icon="false">
-            <strong>作者说明：</strong>{{ moduleItem.argumentsDesc }}
+          <NAlert v-if="parsedArgsDesc.fullText" type="info" :show-icon="false">
+            <NSpace vertical :size="8">
+              <template v-if="parsedArgsDesc.matchedCount > 0">
+                <div
+                  v-if="parsedArgsDesc.generalNotes"
+                  class="modora-desc-pre"
+                  style="font-size: 13px"
+                >
+                  {{ parsedArgsDesc.generalNotes }}
+                </div>
+                <div
+                  style="
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 10px;
+                    flex-wrap: wrap;
+                  "
+                >
+                  <NText depth="2" style="font-size: 12.5px">
+                    已将作者说明匹配到下方 {{ parsedArgsDesc.matchedCount }} 个参数卡片
+                  </NText>
+                  <NButton size="tiny" secondary @click="descExpanded = !descExpanded">
+                    {{ descExpanded ? '收起完整说明' : '展开完整说明' }}
+                  </NButton>
+                </div>
+                <div
+                  v-if="descExpanded"
+                  class="modora-desc-pre"
+                  style="
+                    font-size: 12.5px;
+                    max-height: 320px;
+                    overflow-y: auto;
+                    padding: 10px 12px;
+                    border-radius: 6px;
+                    background: var(--modora-bg-surface);
+                    border: 1px solid var(--modora-border);
+                  "
+                >
+                  {{ parsedArgsDesc.fullText }}
+                </div>
+              </template>
+              <template v-else-if="isShortUnmatchedDesc">
+                <div class="modora-desc-pre" style="font-size: 13px">
+                  <strong>作者说明：</strong>{{ parsedArgsDesc.fullText }}
+                </div>
+              </template>
+              <template v-else>
+                <div class="modora-desc-pre" style="font-size: 13px">
+                  <strong>作者说明：</strong>{{ descExpanded ? parsedArgsDesc.fullText : unmatchedDescPreview }}
+                </div>
+                <div>
+                  <NButton size="tiny" secondary @click="descExpanded = !descExpanded">
+                    {{ descExpanded ? '收起' : '展开完整说明' }}
+                  </NButton>
+                </div>
+              </template>
+            </NSpace>
           </NAlert>
 
           <NAlert v-if="hasSensitiveCustom" type="warning" title="密钥安全提示">
@@ -416,43 +566,168 @@ async function handleDismissCandidate() {
             style="padding: 30px 0"
           />
 
+          <div
+            v-if="moduleItem.argumentDefs.length >= 6"
+            class="modora-surface-card"
+            style="
+              padding: 10px 12px;
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 10px;
+              flex-wrap: wrap;
+            "
+          >
+            <NSpace align="center" :size="8" wrap>
+              <NText depth="2" style="font-size: 12.5px">
+                共 {{ moduleItem.argumentDefs.length }} 个参数
+                <template v-if="modifiedArgCount > 0"> · 已修改 {{ modifiedArgCount }} 个</template>
+                <template v-if="requiredArgCount > 0"> · 待填写 {{ requiredArgCount }} 个</template>
+              </NText>
+              <NButton
+                size="tiny"
+                :type="argFilter === 'all' ? 'primary' : 'default'"
+                :secondary="argFilter !== 'all'"
+                @click="argFilter = 'all'"
+              >
+                全部
+              </NButton>
+              <NButton
+                v-if="modifiedArgCount > 0 || argFilter === 'modified'"
+                size="tiny"
+                :type="argFilter === 'modified' ? 'primary' : 'default'"
+                :secondary="argFilter !== 'modified'"
+                @click="argFilter = 'modified'"
+              >
+                已修改 ({{ modifiedArgCount }})
+              </NButton>
+              <NButton
+                v-if="requiredArgCount > 0 || argFilter === 'required'"
+                size="tiny"
+                :type="argFilter === 'required' ? 'error' : 'default'"
+                :secondary="argFilter !== 'required'"
+                @click="argFilter = 'required'"
+              >
+                需要填写 ({{ requiredArgCount }})
+              </NButton>
+            </NSpace>
+            <NInput
+              v-model:value="argSearch"
+              size="small"
+              clearable
+              placeholder="搜索参数名或说明..."
+              style="width: 240px; max-width: 100%"
+            />
+          </div>
+
+          <NEmpty
+            v-if="moduleItem.argumentDefs.length > 0 && filteredArgumentDefs.length === 0"
+            description="没有匹配的参数"
+            style="padding: 24px 0"
+          >
+            <template #extra>
+              <NButton
+                size="small"
+                secondary
+                @click="
+                  () => {
+                    argSearch = ''
+                    argFilter = 'all'
+                  }
+                "
+              >
+                重置筛选
+              </NButton>
+            </template>
+          </NEmpty>
+
           <NCard
-            v-for="def in moduleItem.argumentDefs"
+            v-for="def in filteredArgumentDefs"
             :key="def.name"
             size="small"
           >
-            <template #header>
-              <NSpace align="center" :size="8">
-                <span class="mono" style="font-weight: 700">{{ def.name }}</span>
-                <NTag
-                  v-if="argModeMap[def.name] === 'custom'"
-                  size="tiny"
-                  type="info"
-                >
-                  已修改
-                </NTag>
-                <NTag v-else-if="def.hasDefault" size="tiny" :bordered="false">
-                  使用默认值
-                </NTag>
-                <NTag v-else size="tiny" type="error">需要填写</NTag>
-              </NSpace>
-            </template>
-
-            <template #header-extra>
-              <NSpace align="center" :size="6">
-                <NButton
-                  v-for="lineNo in def.referencedLines"
-                  :key="lineNo"
-                  size="tiny"
-                  tertiary
-                  @click="jumpToRawLine(lineNo)"
-                >
-                  看第 {{ lineNo }} 行
-                </NButton>
-              </NSpace>
-            </template>
-
             <NSpace vertical :size="10">
+              <div class="modora-arg-card-header">
+                <div class="modora-arg-title-group">
+                  <span class="mono modora-arg-name">{{ def.name }}</span>
+                  <NTag
+                    v-if="argModeMap[def.name] === 'custom'"
+                    size="tiny"
+                    type="info"
+                  >
+                    已修改
+                  </NTag>
+                  <NTag v-else-if="def.hasDefault" size="tiny" :bordered="false">
+                    使用默认值
+                  </NTag>
+                  <NTag v-else size="tiny" type="error">需要填写</NTag>
+                </div>
+
+                <div v-if="def.referencedLines.length > 0" class="modora-arg-refs">
+                  <template v-if="def.referencedLines.length <= 3">
+                    <NButton
+                      v-for="lineNo in def.referencedLines"
+                      :key="lineNo"
+                      size="tiny"
+                      tertiary
+                      @click="jumpToRawLine(lineNo)"
+                    >
+                      第 {{ lineNo }} 行
+                    </NButton>
+                  </template>
+                  <NPopover v-else trigger="click" placement="bottom-end" style="max-width: 320px">
+                    <template #trigger>
+                      <NButton size="tiny" tertiary>
+                        引用 {{ def.referencedLines.length }} 处（第 {{ def.referencedLines[0] }}–{{ def.referencedLines[def.referencedLines.length - 1] }} 行）
+                      </NButton>
+                    </template>
+                    <div style="font-size: 12px; color: var(--modora-text-muted)">
+                      点击跳转到对应源码行：
+                    </div>
+                    <div class="modora-ref-lines-grid">
+                      <NButton
+                        v-for="lineNo in def.referencedLines"
+                        :key="lineNo"
+                        size="tiny"
+                        secondary
+                        @click="jumpToRawLine(lineNo)"
+                      >
+                        第 {{ lineNo }} 行
+                      </NButton>
+                    </div>
+                  </NPopover>
+                </div>
+              </div>
+
+              <div v-if="parsedArgsDesc.byArg[def.name]" class="modora-arg-desc-box">
+                <div style="font-weight: 500">{{ parsedArgsDesc.byArg[def.name].summary }}</div>
+                <div
+                  v-if="parsedArgsDesc.byArg[def.name].detail"
+                  class="modora-desc-pre"
+                  style="margin-top: 4px; color: var(--modora-text-muted); font-size: 12px"
+                >
+                  {{ parsedArgsDesc.byArg[def.name].detail }}
+                </div>
+              </div>
+
+              <div
+                v-if="getQuickOptionsForArg(def, parsedArgsDesc.byArg[def.name]).length > 0"
+                style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap"
+              >
+                <NText depth="3" style="font-size: 12px">快捷选择：</NText>
+                <NButton
+                  v-for="opt in getQuickOptionsForArg(def, parsedArgsDesc.byArg[def.name])"
+                  :key="opt"
+                  size="tiny"
+                  :type="getEffectiveArgValue(def) === opt ? 'primary' : 'default'"
+                  :secondary="getEffectiveArgValue(def) !== opt"
+                  class="mono"
+                  @click="setArgCustomValue(def.name, opt)"
+                >
+                  {{ opt }}
+                </NButton>
+              </div>
+
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
                 <NInput
                   :value="argInputMap[def.name]"
@@ -502,7 +777,7 @@ async function handleDismissCandidate() {
                   font-size: 12px;
                 "
               >
-                <NText depth="3">
+                <NText depth="3" style="word-break: break-word">
                   默认值：{{
                     def.hasDefault ? (def.defaultValue === '' ? '（空）' : def.defaultValue) : '无'
                   }}
@@ -554,7 +829,7 @@ async function handleDismissCandidate() {
                 </thead>
                 <tbody>
                   <tr v-for="def in moduleItem.argumentDefs" :key="def.name" style="border-bottom: 1px solid var(--modora-border)">
-                    <td class="mono" style="padding: 8px 10px; font-weight: 600">{{ def.name }}</td>
+                    <td class="mono" style="padding: 8px 10px; font-weight: 600; word-break: break-word">{{ def.name }}</td>
                     <td class="mono" style="padding: 8px 10px">{{ def.hasDefault ? (def.defaultValue || '（空）') : '-' }}</td>
                     <td class="mono" style="padding: 8px 10px">
                       {{
@@ -586,15 +861,16 @@ async function handleDismissCandidate() {
 
           <div
             v-if="moduleItem.argumentDefs.length > 0"
-            class="modora-surface-card"
-            style="
-              padding: 12px 14px;
-              display: flex;
-              align-items: center;
-              justify-content: space-between;
-              gap: 12px;
-              flex-wrap: wrap;
-            "
+            class="modora-surface-card modora-sticky-save-bar"
+            :style="{
+              padding: '12px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+              flexWrap: 'wrap',
+              borderColor: isArgsDirty ? 'var(--modora-accent)' : undefined,
+            }"
           >
             <NText depth="2" style="font-size: 12.5px">
               {{ isArgsDirty ? '参数已修改，点击右侧保存（保存后需去订阅页面发布才会生效）' : '当前参数已保存' }}

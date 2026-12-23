@@ -15,6 +15,7 @@ import AppIcons from '../components/AppIcons.vue'
 import { useModoraStore } from '../composables/useModoraStore'
 import type { Subscription, SubscriptionScriptView } from '../types/domain'
 import { formatLocalTime, shortHash } from '../utils/format'
+import { getModuleDisplayName } from '../utils/moduleDisplay'
 
 const props = defineProps<{
   subscription: Subscription
@@ -102,6 +103,14 @@ async function handleUnlock(item: SubscriptionScriptView) {
   }
 }
 
+function displayModuleAlias(instanceId?: string, fallback?: string): string {
+  if (instanceId) {
+    const mod = store.modulesById.value.get(instanceId)
+    if (mod) return getModuleDisplayName(mod)
+  }
+  return fallback || ''
+}
+
 function formatBytes(bytes?: number): string {
   if (!bytes) return '-'
   if (bytes < 1024) return `${bytes} B`
@@ -151,8 +160,8 @@ function formatBytes(bytes?: number): string {
                 <NText strong class="mono">{{ item.scriptName }}</NText>
                 <NTag v-if="item.locked" size="tiny" type="success">已锁定</NTag>
                 <NTag v-else size="tiny">未锁定</NTag>
-                <NTag v-if="item.instanceAlias" size="tiny" :bordered="false">
-                  来自 {{ item.instanceAlias }}
+                <NTag v-if="item.instanceAlias || item.instanceId" size="tiny" :bordered="false">
+                  来自 {{ displayModuleAlias(item.instanceId, item.instanceAlias) }}
                 </NTag>
               </NSpace>
               <div class="mono" style="font-size: 12px; color: var(--modora-text-muted); margin-top: 6px; word-break: break-all">

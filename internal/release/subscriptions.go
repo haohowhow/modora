@@ -981,8 +981,12 @@ func (s *Service) UpdateSubscriptionMembers(ctx context.Context, actor, id strin
 		if err != nil {
 			return Subscription{}, err
 		}
-		declaredArgs := make(map[string]bool)
-		for _, def := range parseArgumentDefs(moduleRow.AcceptedArgsJSON) {
+		defs, err := s.moduleArgumentDefsFromRow(moduleRow)
+		if err != nil {
+			return Subscription{}, err
+		}
+		declaredArgs := make(map[string]bool, len(defs))
+		for _, def := range defs {
 			declaredArgs[def.Name] = true
 		}
 		sensitiveSet := make(map[string]bool)

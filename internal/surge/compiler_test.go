@@ -595,3 +595,65 @@ func TestCompilerHardeningRegressions(t *testing.T) {
 		t.Fatalf("expected INVALID_SUBSCRIPTION_NAME, got %+v", resName.Diagnostics)
 	}
 }
+
+func TestParseExtendedArgumentNames(t *testing.T) {
+	raw := "#!name=Extended\n" +
+		"#!arguments=Feed.AD:true,Reply.SubjectDescriptionCommercial:false,log-level:WARN,隐藏顶栏推荐:0,1. 锁定频道:0\n" +
+		"[Script]\n" +
+		"s1 = type=http-response,script-path=https://example.com/a.js,argument=\"a={{{Feed.AD}}}&b={{{Reply.SubjectDescriptionCommercial}}}&c={{{log-level}}}&d={{{隐藏顶栏推荐}}}&e={{{1. 锁定频道}}}\"\n"
+
+	parsed := Parse(raw)
+	if len(parsed.InvalidArgumentDecls) != 0 {
+		t.Fatalf("unexpected invalid decls: %+v", parsed.InvalidArgumentDecls)
+	}
+	wantNames := []string{"Feed.AD", "Reply.SubjectDescriptionCommercial", "log-level", "隐藏顶栏推荐", "1. 锁定频道"}
+	if len(parsed.ArgumentDefs) != len(wantNames) {
+		t.Fatalf("argument defs len = %d, want %d: %+v", len(parsed.ArgumentDefs), len(wantNames), parsed.ArgumentDefs)
+	}
+	for i, name := range wantNames {
+		def := parsed.ArgumentDefs[i]
+		if def.Name != name {
+			t.Errorf("def[%d].Name = %q, want %q", i, def.Name, name)
+		}
+		if len(def.ReferencedLines) != 1 || def.ReferencedLines[0] != 4 {
+			t.Errorf("def[%d].ReferencedLines = %v, want [4]", i, def.ReferencedLines)
+		}
+	}
+
+	res, err := Compile(CompileRequest{
+		SubscriptionName: "Ext",
+		Modules: []ModuleInput{{
+			InstanceID: "m_ext",
+			Alias:      "Extended",
+			Enabled:    true,
+			Raw:        []byte(raw),
+			Arguments: map[string]string{
+				"Feed.AD":   "false",
+				"隐藏顶栏推荐":    "1",
+				"log-level": "DEBUG",
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	if res.HasBlockingErrors() {
+		t.Fatalf("unexpected blocking diagnostics: %+v", res.Diagnostics)
+	}
+	wantLine := `argument="a=false&b=false&c=DEBUG&d=1&e=0"`
+	if !bytes.Contains(res.Output, []byte(wantLine)) {
+		t.Fatalf("compiled output missing %q:\n%s", wantLine, res.Output)
+	}
+
+	for _, bad := range []string{
+		"#!arguments=a=b:1\n",
+		"#!arguments=bad{name:1\n",
+		"#!arguments=bad}name:1\n",
+		"#!arguments=bad\"name:1\n",
+	} {
+		p := Parse(bad)
+		if len(p.InvalidArgumentDecls) == 0 {
+			t.Errorf("expected invalid decl for %q", bad)
+		}
+	}
+}

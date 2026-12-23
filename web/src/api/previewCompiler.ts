@@ -26,7 +26,7 @@ const SUPPORTED_SECTIONS = [
 
 const FORBIDDEN_SECTIONS = new Set(['Proxy', 'Proxy Group'])
 const FORBIDDEN_MITM_KEYS = new Set(['ca-p12', 'ca-passphrase'])
-const ARG_NAME_RE = /^[A-Za-z0-9_]+$/
+const ARG_NAME_RE = /^[^\x00-\x1f\x7f{}:,"'\\=]+$/
 const PLACEHOLDER_RE = /\{\{\{([^{}]+)\}\}\}/g
 
 function splitTopLevelComma(s: string): string[] {
@@ -675,7 +675,7 @@ export function compileSubscriptionPreview(params: CompileParams): SubscriptionP
         instanceAlias: instance.alias,
         section: 'Metadata',
         line: badDecl.line,
-        message: `参数名「${badDecl.raw}」格式不对，只支持英文字母、数字和下划线。`,
+        message: `参数声明「${badDecl.raw}」格式不对，参数名不能为空且不能包含花括号、引号、等号或控制字符，且不能有未闭合的引号或花括号。`,
         suggestion: '等待模块作者修复，或联系作者确认参数名称。',
       })
     }

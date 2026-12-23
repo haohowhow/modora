@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-var validArgumentName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+var validArgumentName = regexp.MustCompile(`^[^\x00-\x1f\x7f{}:,"'\\=]+$`)
 
 type argumentDecl struct {
 	hasDefault bool

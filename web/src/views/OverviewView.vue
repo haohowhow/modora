@@ -7,6 +7,7 @@ import { compileSubscriptionPreview } from '../api'
 import { useModoraStore } from '../composables/useModoraStore'
 import { navigateTo } from '../composables/useRouter'
 import { copyTextToClipboard, formatShortTime } from '../utils/format'
+import { getModuleDisplayName } from '../utils/moduleDisplay'
 
 const store = useModoraStore()
 const message = useMessage()
@@ -324,7 +325,7 @@ async function copyDownloadPreview(url: string) {
             <NSpace align="center" justify="space-between">
               <NSpace align="center" :size="8">
                 <NTag size="small" type="info">有新版本</NTag>
-                <NText strong>{{ mod.alias }}</NText>
+                <NText strong>{{ getModuleDisplayName(mod) }}</NText>
               </NSpace>
               <NButton
                 size="tiny"

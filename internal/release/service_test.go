@@ -373,3 +373,70 @@ func TestURLSourceCheckCandidateAcceptAndStalePreview(t *testing.T) {
 		t.Fatalf("published = %+v", published)
 	}
 }
+
+func TestLiveParseStaleArgumentDefs(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newReleaseTestService(t)
+
+	raw := "#!name=ExtendedMod\n#!arguments=Feed.AD:true,隐藏顶栏推荐:0\n[Script]\ns1 = type=http-response,script-path=https://example.com/a.js,argument=\"a={{{Feed.AD}}}&b={{{隐藏顶栏推荐}}}\"\n"
+	mod, err := svc.ImportText(ctx, "admin", ImportTextRequest{
+		Kind:        "file",
+		Alias:       "extended",
+		SourceLabel: "extended.sgmodule",
+		RawContent:  raw,
+	})
+	if err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+	if _, err := svc.db.ExecContext(ctx, `UPDATE source_versions SET arguments_json = '[]' WHERE source_id = ?`, mod.SourceID); err != nil {
+		t.Fatalf("corrupt arguments_json: %v", err)
+	}
+
+	gotMod, err := svc.GetModule(ctx, mod.ID)
+	if err != nil {
+		t.Fatalf("GetModule: %v", err)
+	}
+	if len(gotMod.ArgumentDefs) != 2 || gotMod.ArgumentDefs[0].Name != "Feed.AD" || gotMod.ArgumentDefs[1].Name != "隐藏顶栏推荐" {
+		t.Fatalf("GetModule ArgumentDefs = %+v, want Feed.AD and 隐藏顶栏推荐", gotMod.ArgumentDefs)
+	}
+
+	argViews, err := svc.GetModuleArguments(ctx, mod.ID)
+	if err != nil {
+		t.Fatalf("GetModuleArguments: %v", err)
+	}
+	if len(argViews) != 2 || argViews[0].Name != "Feed.AD" || argViews[1].Name != "隐藏顶栏推荐" {
+		t.Fatalf("GetModuleArguments = %+v", argViews)
+	}
+
+	patched, err := svc.PatchModuleArguments(ctx, "admin", mod.ID, PatchArgumentsRequest{
+		Set: map[string]string{
+			"Feed.AD": "false",
+			"隐藏顶栏推荐":  "1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("PatchModuleArguments: %v", err)
+	}
+	if patched.Module.CustomValues["Feed.AD"] != "false" || patched.Module.CustomValues["隐藏顶栏推荐"] != "1" {
+		t.Fatalf("patched CustomValues = %+v", patched.Module.CustomValues)
+	}
+
+	created, err := svc.CreateSubscription(ctx, "admin", "ExtSub", "extsub", "ios", "", "manual")
+	if err != nil {
+		t.Fatalf("CreateSubscription: %v", err)
+	}
+	sub, err := svc.UpdateSubscriptionMembers(ctx, "admin", created.Subscription.ID, []SubscriptionMember{{
+		InstanceID: mod.ID,
+		Enabled:    true,
+		Overrides: map[string]string{
+			"Feed.AD": "true",
+			"隐藏顶栏推荐":  "0",
+		},
+	}}, created.Subscription.DraftRevision)
+	if err != nil {
+		t.Fatalf("UpdateSubscriptionMembers: %v", err)
+	}
+	if sub.Members[0].Overrides["Feed.AD"] != "true" || sub.Members[0].Overrides["隐藏顶栏推荐"] != "0" {
+		t.Fatalf("member overrides = %+v", sub.Members[0].Overrides)
+	}
+}

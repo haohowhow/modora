@@ -36,7 +36,7 @@ Modora 的编译器位于 `internal/surge` 包，遵循**纯函数、零网络 I
 
 ## 3. 参数系统（`#!arguments` 与 `{{{name}}}`）
 
-- **声明语法**：`#!arguments=key1:default1,key2:default2,requiredKey`。按顶层逗号分隔（感知引号与花括号），首个冒号分隔参数名与默认值。参数名大小写敏感，仅允许英文字母、数字和下划线；语法非法记录为 `INVALID_ARG_DECL`。
+- **声明语法**：`#!arguments=key1:default1,key2:default2,requiredKey`。按顶层逗号分隔（感知引号与花括号），首个冒号分隔参数名与默认值。参数名大小写敏感，支持英文字母、数字、下划线、点号（如 `Feed.AD`）、连字符（如 `log-level`）、Unicode 字符（如中文）及内部空格，但不能为空或包含 `{`、`}`、`,`、`:`、引号、`\`、`=` 或控制字符；语法非法记录为 `INVALID_ARG_DECL`。
 - **说明字段**：`#!arguments-desc=...` 作为整张参数表的说明展示。
 - **三级优先级**（高 → 低）：
   1. 订阅级成员参数覆盖
@@ -98,7 +98,7 @@ Modora 的编译器位于 `internal/surge` 包，遵循**纯函数、零网络 I
 
 | 诊断码 | 级别 | 触发原因 | 修复建议 |
 |---|---|---|---|
-| `INVALID_ARG_DECL` | `error` | `#!arguments` 含非法参数名或未闭合引号/花括号 | 修正参数声明，仅使用字母、数字和下划线 |
+| `INVALID_ARG_DECL` | `error` | `#!arguments` 含非法参数名或未闭合引号/花括号 | 修正参数声明，确保参数名非空且不含 `{}`、`,`、`:`、引号、`\`、`=` 或控制字符 |
 | `INVALID_ARG_VALUE` | `error` | 参数值包含 `\r`、`\n` 或 `\x00` | 移除换行和控制字符后重新保存 |
 | `UNDECLARED_ARG` | `error` | 占位符 `{{{name}}}` 未在 `#!arguments` 中声明（区分大小写） | 核对拼写与大小写，或暂时禁用该模块 |
 | `MISSING_REQUIRED_ARG` | `error` | 被引用的参数无默认值且未填写 | 填写参数值（允许显式空字符串） |

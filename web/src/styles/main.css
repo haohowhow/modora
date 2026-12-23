@@ -174,3 +174,71 @@ body,
   box-shadow: inset 3px 0 0 var(--modora-highlight-border);
   animation: modoraHighlightPulse 1.2s ease-out;
 }
+
+.modora-arg-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.modora-arg-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.modora-arg-name {
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1.4;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.modora-arg-refs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.modora-arg-desc-box {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--modora-bg-subtle);
+  border-left: 3px solid var(--modora-accent);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.modora-desc-pre {
+  white-space: pre-line;
+  word-break: break-word;
+  line-height: 1.65;
+}
+
+.modora-ref-lines-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding-top: 6px;
+}
+
+.modora-sticky-save-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 10;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+}
+
+.modora-dark .modora-sticky-save-bar {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}

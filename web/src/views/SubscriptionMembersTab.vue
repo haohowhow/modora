@@ -19,6 +19,8 @@ import AppIcons from '../components/AppIcons.vue'
 import { useBreakpoint } from '../composables/useBreakpoint'
 import { useModoraStore } from '../composables/useModoraStore'
 import { navigateTo } from '../composables/useRouter'
+import { formatSingleLineDesc, parseArgumentsDesc } from '../utils/argumentsDesc'
+import { getModuleDisplayName } from '../utils/moduleDisplay'
 import type { Subscription, SubscriptionMember } from '../types/domain'
 
 const props = defineProps<{
@@ -82,6 +84,25 @@ const overrideTargetModule = computed(() => {
   const mem = draftMembers.value[overrideMemberIndex.value]
   return mem ? store.modulesById.value.get(mem.instanceId) ?? null : null
 })
+
+const overrideArgsDoc = computed(() => {
+  const mod = overrideTargetModule.value
+  if (!mod) return null
+  return parseArgumentsDesc(
+    mod.argumentsDesc,
+    mod.argumentDefs.map((d) => d.name),
+  )
+})
+
+function memberDisplayName(instanceId: string): string {
+  const mod = store.modulesById.value.get(instanceId)
+  return mod ? getModuleDisplayName(mod) : instanceId
+}
+
+function memberSingleLineDesc(instanceId: string): string {
+  const mod = store.modulesById.value.get(instanceId)
+  return mod ? formatSingleLineDesc(mod.upstreamDesc) : ''
+}
 
 function moveMember(fromIdx: number, toIdx: number) {
   if (toIdx < 0 || toIdx >= draftMembers.value.length || fromIdx === toIdx) return
@@ -291,10 +312,10 @@ async function saveMembers() {
               <NButton
                 text
                 type="primary"
-                style="font-weight: 600; font-size: 13.5px"
+                style="font-weight: 600; font-size: 13.5px; text-align: left; white-space: normal; height: auto"
                 @click="navigateTo(`/modules/${mem.instanceId}`)"
               >
-                {{ store.modulesById.value.get(mem.instanceId)?.alias || mem.instanceId }}
+                {{ memberDisplayName(mem.instanceId) }}
               </NButton>
               <NTag
                 v-if="!store.modulesById.value.get(mem.instanceId)?.enabled"
@@ -319,7 +340,7 @@ async function saveMembers() {
               </NTag>
             </NSpace>
             <NText depth="3" style="font-size: 12px; display: block; margin-top: 2px">
-              {{ store.modulesById.value.get(mem.instanceId)?.upstreamDesc || '暂无简介' }}
+              {{ memberSingleLineDesc(mem.instanceId) || '暂无简介' }}
             </NText>
           </div>
         </div>
@@ -415,9 +436,9 @@ async function saveMembers() {
           "
         >
           <div style="min-width: 0">
-            <NText strong>{{ mod.alias }}</NText>
+            <NText strong>{{ getModuleDisplayName(mod) }}</NText>
             <NText depth="3" style="font-size: 12px; display: block">
-              {{ mod.upstreamDesc || `${mod.argumentDefs.length} 个可调参数` }}
+              {{ formatSingleLineDesc(mod.upstreamDesc) || `${mod.argumentDefs.length} 个可调参数` }}
             </NText>
           </div>
           <NButton size="small" type="primary" secondary @click="addModuleToDraft(mod.id)">
@@ -434,7 +455,7 @@ async function saveMembers() {
       @update:show="(v) => !v && (overrideMemberIndex = null)"
     >
       <NDrawerContent
-        :title="`单独调整参数 · ${overrideTargetModule?.alias || ''}`"
+        :title="`单独调整参数 · ${overrideTargetModule ? getModuleDisplayName(overrideTargetModule) : ''}`"
         closable
       >
         <NSpace vertical :size="14">
@@ -449,12 +470,19 @@ async function saveMembers() {
             style="padding: 12px"
           >
             <NSpace align="center" justify="space-between" style="margin-bottom: 6px">
-              <span class="mono" style="font-weight: 700">{{ def.name }}</span>
+              <span class="mono" style="font-weight: 700; word-break: break-word">{{ def.name }}</span>
               <NSwitch v-model:value="overrideEnabled[def.name]" size="small">
                 <template #checked>单独设置</template>
                 <template #unchecked>用默认</template>
               </NSwitch>
             </NSpace>
+            <NText
+              v-if="overrideArgsDoc?.byArg[def.name]?.summary"
+              depth="2"
+              style="font-size: 12px; display: block; margin-bottom: 4px"
+            >
+              {{ overrideArgsDoc.byArg[def.name].summary }}
+            </NText>
             <NText depth="3" style="font-size: 11.5px; display: block; margin-bottom: 6px">
               继承值：{{
                 overrideTargetModule &&

@@ -20,7 +20,12 @@ import { useBreakpoint } from '../composables/useBreakpoint'
 import { useModoraStore } from '../composables/useModoraStore'
 import { navigateTo, useRouter } from '../composables/useRouter'
 import type { ModuleInstance } from '../types/domain'
+import { formatSingleLineDesc } from '../utils/argumentsDesc'
 import { formatShortTime } from '../utils/format'
+import {
+  getModuleDisplayName,
+  getModuleSecondaryUpstreamName,
+} from '../utils/moduleDisplay'
 
 const store = useModoraStore()
 const { route } = useRouter()
@@ -60,6 +65,7 @@ const filteredModules = computed(() => {
     if (filterMode.value === 'has_update' && !mod.candidateUpdate) return false
     if (!q) return true
     return (
+      getModuleDisplayName(mod).toLowerCase().includes(q) ||
       mod.alias.toLowerCase().includes(q) ||
       mod.upstreamName.toLowerCase().includes(q) ||
       mod.sourceLabel.toLowerCase().includes(q)
@@ -76,7 +82,7 @@ function kindLabel(kind: ModuleInstance['kind']): string {
 async function handleToggleEnabled(mod: ModuleInstance, nextVal: boolean) {
   try {
     await store.updateModule(mod.id, { enabled: nextVal })
-    message.success(`已${nextVal ? '开启' : '关闭'}「${mod.alias}」（记得去对应订阅点发布才会同步到手机）`)
+    message.success(`已${nextVal ? '开启' : '关闭'}「${getModuleDisplayName(mod)}」（记得去对应订阅点发布才会同步到手机）`)
   } catch (err) {
     message.error(err instanceof Error ? err.message : String(err))
   }
@@ -87,9 +93,9 @@ async function handleCheckOne(mod: ModuleInstance) {
   try {
     const updated = await store.checkModuleUpdates(mod.id)
     if (updated.candidateUpdate) {
-      message.info(`「${mod.alias}」有新版本，点击即可对比查看`)
+      message.info(`「${getModuleDisplayName(mod)}」有新版本，点击即可对比查看`)
     } else {
-      message.success(`「${mod.alias}」已经是最新版`)
+      message.success(`「${getModuleDisplayName(mod)}」已经是最新版`)
     }
   } catch (err) {
     message.error(err instanceof Error ? err.message : String(err))
@@ -116,7 +122,7 @@ async function handleCheckAll() {
 
 function openCloneModal(mod: ModuleInstance) {
   cloneTarget.value = mod
-  cloneAlias.value = `${mod.alias}（副本）`
+  cloneAlias.value = `${getModuleDisplayName(mod)}（副本）`
 }
 
 async function submitClone() {
@@ -136,7 +142,7 @@ async function submitClone() {
 async function handleArchive(mod: ModuleInstance) {
   try {
     await store.archiveModule(mod.id)
-    message.success(`已删除「${mod.alias}」`)
+    message.success(`已删除「${getModuleDisplayName(mod)}」`)
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) {
       const subs = (err.details?.subscriptions as Array<{ id: string; name: string; slug: string }>) ?? []
@@ -268,14 +274,20 @@ async function handleArchive(mod: ModuleInstance) {
             style="border-bottom: 1px solid var(--modora-border)"
           >
             <td style="padding: 12px 14px; max-width: 340px">
-              <NSpace align="center" :size="6">
+              <NSpace align="center" :size="6" wrap>
                 <NButton
                   text
                   type="primary"
-                  style="font-weight: 600; font-size: 13.5px"
+                  style="
+                    font-weight: 600;
+                    font-size: 13.5px;
+                    text-align: left;
+                    white-space: normal;
+                    height: auto;
+                  "
                   @click="navigateTo(`/modules/${mod.id}`)"
                 >
-                  {{ mod.alias }}
+                  {{ getModuleDisplayName(mod) }}
                 </NButton>
                 <NTag
                   v-if="mod.candidateUpdate"
@@ -287,13 +299,27 @@ async function handleArchive(mod: ModuleInstance) {
                   有新版本
                 </NTag>
               </NSpace>
+              <NText
+                v-if="getModuleSecondaryUpstreamName(mod)"
+                depth="3"
+                style="font-size: 11.5px; display: block; margin-top: 2px"
+              >
+                原名：{{ getModuleSecondaryUpstreamName(mod) }}
+              </NText>
               <div style="margin-top: 4px; display: flex; align-items: center; gap: 6px">
                 <NTag size="tiny" :bordered="false">{{ kindLabel(mod.kind) }}</NTag>
                 <NText
                   depth="3"
-                  style="font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                  style="
+                    font-size: 12px;
+                    min-width: 0;
+                    flex: 1;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                  "
                 >
-                  {{ mod.upstreamDesc || mod.maskedUrl || mod.sourceLabel }}
+                  {{ formatSingleLineDesc(mod.upstreamDesc) || mod.maskedUrl || mod.sourceLabel }}
                 </NText>
               </div>
             </td>
@@ -372,10 +398,10 @@ async function handleArchive(mod: ModuleInstance) {
           <NButton
             text
             type="primary"
-            style="font-weight: 600"
+            style="font-weight: 600; text-align: left; white-space: normal; height: auto"
             @click="navigateTo(`/modules/${mod.id}`)"
           >
-            {{ mod.alias }}
+            {{ getModuleDisplayName(mod) }}
           </NButton>
         </template>
         <template #header-extra>
@@ -387,6 +413,13 @@ async function handleArchive(mod: ModuleInstance) {
         </template>
 
         <NSpace vertical :size="8">
+          <NText
+            v-if="getModuleSecondaryUpstreamName(mod)"
+            depth="3"
+            style="font-size: 11.5px; display: block"
+          >
+            原名：{{ getModuleSecondaryUpstreamName(mod) }}
+          </NText>
           <NSpace :size="6" wrap>
             <NTag size="tiny">{{ kindLabel(mod.kind) }}</NTag>
             <NTag size="tiny" :bordered="false">参数 {{ mod.argumentDefs.length }} 个</NTag>
@@ -401,7 +434,7 @@ async function handleArchive(mod: ModuleInstance) {
           </NSpace>
 
           <NText depth="3" style="font-size: 12px">
-            {{ mod.upstreamDesc || mod.maskedUrl || mod.sourceLabel }}
+            {{ formatSingleLineDesc(mod.upstreamDesc) || mod.maskedUrl || mod.sourceLabel }}
           </NText>
 
           <NSpace :size="4" wrap>
@@ -463,7 +496,7 @@ async function handleArchive(mod: ModuleInstance) {
     >
       <NSpace vertical :size="12">
         <NAlert type="warning" :show-icon="true">
-          「{{ conflictInfo?.module.alias }}」还在以下订阅中使用，请先点进去把它从订阅中移出，再来删除。
+          「{{ conflictInfo ? getModuleDisplayName(conflictInfo.module) : '' }}」还在以下订阅中使用，请先点进去把它从订阅中移出，再来删除。
         </NAlert>
         <div
           v-for="sub in conflictInfo?.subscriptions ?? []"

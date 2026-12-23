@@ -172,8 +172,19 @@ hostname = %APPEND% a.example.com
 		t.Fatalf("new argument with default should be safe, got %+v", assessment.Risks)
 	}
 
+	extendedWithDefault := `#!name=Example
+#!arguments=policy:DIRECT,mode,Feed.AD:true,隐藏顶栏推荐:0
+[Rule]
+DOMAIN,a.example.com,{{{policy}}}
+[MITM]
+hostname = %APPEND% a.example.com
+`
+	if assessment := AssessChange(baseModule, extendedWithDefault); assessment.Blocking {
+		t.Fatalf("dotted/unicode arguments with default should be safe, got %+v", assessment.Risks)
+	}
+
 	malformed := `#!name=Example
-#!arguments=policy:DIRECT,bad-name
+#!arguments=policy:DIRECT,bad{name:1
 [Rule]
 DOMAIN,a.example.com,{{{policy}}}
 `
