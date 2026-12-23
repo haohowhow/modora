@@ -365,6 +365,22 @@ test.describe('Modora full-stack E2E (real bin/modora + embedded web UI)', () =>
       expect(overflow).toBeLessThanOrEqual(4)
       await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible()
     }
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await bottomNav.getByRole('button', { name: '设置' }).click()
+    await expect(page.getByRole('heading', { name: '设置' })).toBeVisible()
+    const shellMetrics = await page.evaluate(() => {
+      const header = document.querySelector('.modora-topbar')?.getBoundingClientRect()
+      const main = document.querySelector('.modora-main-content')?.getBoundingClientRect()
+      return {
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        headerHeight: header?.height ?? 0,
+        mainTop: main?.top ?? 0,
+      }
+    })
+    expect(shellMetrics.overflow).toBeLessThanOrEqual(4)
+    expect(shellMetrics.headerHeight).toBeLessThanOrEqual(76)
+    expect(shellMetrics.mainTop).toBeGreaterThanOrEqual(shellMetrics.headerHeight)
   })
 
   test('module library uses #!name and parameter page renders decoded docs, quick picks, and line popover cleanly', async ({ page }) => {

@@ -163,6 +163,7 @@ async function handleLockPreview() {
     <!-- Main Column -->
     <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
       <header
+        class="modora-topbar"
         style="
           height: 56px;
           padding: 0 20px;
@@ -177,10 +178,11 @@ async function handleLockPreview() {
           z-index: 20;
         "
       >
-        <NSpace align="center" :size="10">
+        <NSpace class="modora-topbar-leading" align="center" :size="10">
           <BrandIcon v-if="isMobile" :size="24" />
           <NText v-if="isMobile" strong style="font-size: 16px">Modora</NText>
           <NTag
+            class="modora-header-status"
             size="small"
             :type="
               store.metaStatus.value.mode === 'mock'
@@ -201,7 +203,7 @@ async function handleLockPreview() {
           </NTag>
         </NSpace>
 
-        <NSpace align="center" :size="8">
+        <NSpace class="modora-topbar-actions" align="center" :size="8">
           <NButton type="primary" size="small" @click="importModalOpen = true">
             <template #icon>
               <AppIcons name="plus" :size="15" />
@@ -222,6 +224,7 @@ async function handleLockPreview() {
           </NButton>
 
           <NButton
+            v-if="!isMobile"
             size="small"
             quaternary
             circle

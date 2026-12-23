@@ -356,9 +356,6 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
   <NSpace vertical :size="16">
     <div>
       <h1 style="margin: 0; font-size: 22px; font-weight: 700">设置</h1>
-      <NText depth="3" style="font-size: 13px">
-        管理无人值守巡检、通知推送、常用策略名、自动化密钥（MCP）、操作记录与服务连接状态。
-      </NText>
     </div>
 
     <NTabs v-model:value="activeTab" type="line">
