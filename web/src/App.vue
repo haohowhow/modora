@@ -22,7 +22,15 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => ({
     primaryColor: store.isDark.value ? '#3b82f6' : '#2563eb',
     primaryColorHover: store.isDark.value ? '#60a5fa' : '#1d4ed8',
     primaryColorPressed: store.isDark.value ? '#2563eb' : '#1e40af',
-    borderRadius: '8px',
+    borderRadius: '12px',
+    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+    fontSize: '14px',
+    fontSizeSmall: '13px',
+    fontSizeMedium: '14px',
+    fontSizeLarge: '15px',
+    heightSmall: '30px',
+    heightMedium: '36px',
+    heightLarge: '44px',
   },
 }))
 

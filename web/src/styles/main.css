@@ -1,43 +1,43 @@
 :root {
-  --modora-bg-canvas: #f8fafc;
+  --modora-bg-canvas: #f5f5f7;
   --modora-bg-surface: #ffffff;
-  --modora-bg-subtle: #f1f5f9;
+  --modora-bg-subtle: #f0f0f2;
   --modora-border: #e2e8f0;
   --modora-border-strong: #cbd5e1;
-  --modora-text: #0f172a;
-  --modora-text-muted: #475569;
-  --modora-text-subtle: #64748b;
-  --modora-accent: #2563eb;
-  --modora-accent-soft: rgba(37, 99, 235, 0.1);
+  --modora-text: #1d1d1f;
+  --modora-text-muted: #515154;
+  --modora-text-subtle: #86868b;
+  --modora-accent: #3478f6;
+  --modora-accent-soft: rgba(52, 120, 246, 0.11);
   --modora-diff-add-bg: rgba(16, 185, 129, 0.12);
   --modora-diff-add-text: #047857;
   --modora-diff-del-bg: rgba(244, 63, 94, 0.12);
   --modora-diff-del-text: #be123c;
   --modora-highlight-bg: rgba(245, 158, 11, 0.18);
   --modora-highlight-border: #f59e0b;
-  --modora-code-bg: #f8fafc;
-  --modora-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --modora-code-bg: #f5f5f7;
+  --modora-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --modora-font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .modora-dark {
-  --modora-bg-canvas: #0b0f17;
-  --modora-bg-surface: #111827;
-  --modora-bg-subtle: #1e293b;
-  --modora-border: #1f2937;
-  --modora-border-strong: #334155;
-  --modora-text: #f1f5f9;
-  --modora-text-muted: #94a3b8;
-  --modora-text-subtle: #64748b;
-  --modora-accent: #3b82f6;
-  --modora-accent-soft: rgba(59, 130, 246, 0.16);
+  --modora-bg-canvas: #1c1c1e;
+  --modora-bg-surface: #2c2c2e;
+  --modora-bg-subtle: #3a3a3c;
+  --modora-border: rgba(235, 235, 245, 0.16);
+  --modora-border-strong: rgba(235, 235, 245, 0.28);
+  --modora-text: #f5f5f7;
+  --modora-text-muted: #c7c7cc;
+  --modora-text-subtle: #98989d;
+  --modora-accent: #64a0ff;
+  --modora-accent-soft: rgba(100, 160, 255, 0.18);
   --modora-diff-add-bg: rgba(16, 185, 129, 0.18);
   --modora-diff-add-text: #6ee7b7;
   --modora-diff-del-bg: rgba(244, 63, 94, 0.18);
   --modora-diff-del-text: #fda4af;
   --modora-highlight-bg: rgba(245, 158, 11, 0.22);
   --modora-highlight-border: #fbbf24;
-  --modora-code-bg: #0f172a;
+  --modora-code-bg: #1c1c1e;
 }
 
 * {
@@ -61,10 +61,78 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+.n-card,
+.n-modal,
+.n-drawer {
+  border-radius: 14px;
+}
+
+.n-button {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.n-input,
+.n-base-selection,
+.n-input-number {
+  border-radius: 10px;
+}
+
+button:focus-visible,
+[role='button']:focus-visible,
+.n-button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--modora-accent) 32%, transparent);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--modora-text-subtle) 35%, transparent);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+
 .modora-surface-card {
   background: var(--modora-bg-surface);
   border: 1px solid var(--modora-border);
-  border-radius: 10px;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.modora-main-content {
+  flex: 1;
+  padding: 24px;
+  max-width: 1180px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.modora-bottom-nav {
+  display: none;
+}
+
+.modora-login-shell {
+  background:
+    radial-gradient(circle at 50% 0%, rgba(52, 120, 246, 0.1), transparent 38%),
+    var(--modora-bg-canvas);
+}
+
+.modora-login-card {
+  border-radius: 20px;
+  box-shadow: 0 24px 70px rgba(29, 29, 31, 0.12);
+}
+
+.modora-login-card .n-card__content {
+  padding: 30px;
+}
+
+.modora-dark .modora-login-card {
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.28);
 }
 
 .modora-kpi-grid {
@@ -136,6 +204,72 @@ body,
   color: var(--modora-accent);
   border-color: rgba(37, 99, 235, 0.22);
   font-weight: 600;
+}
+
+@media (max-width: 959px) {
+  .modora-main-content {
+    padding: 16px 14px 92px;
+  }
+
+  .modora-bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    background: color-mix(in srgb, var(--modora-bg-surface) 88%, transparent);
+    border-top: 1px solid var(--modora-border);
+    backdrop-filter: blur(20px) saturate(1.2);
+  }
+
+  .modora-bottom-nav-item {
+    min-height: 48px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--modora-text-subtle);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .modora-bottom-nav-item.active {
+    color: var(--modora-accent);
+    background: var(--modora-accent-soft);
+  }
+
+  .modora-login-card .n-card__content {
+    padding: 24px 20px;
+  }
+
+  .n-modal {
+    max-width: calc(100vw - 24px);
+  }
+
+  .n-tabs-nav-scroll-wrapper {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .n-tabs-nav-scroll-wrapper::-webkit-scrollbar {
+    display: none;
+  }
+
+  .n-form-item .n-form-item-blank {
+    min-width: 0;
+  }
+
+  [style*='grid-template-columns: 1fr 1fr'] {
+    grid-template-columns: 1fr !important;
+  }
 }
 
 .modora-member-row {

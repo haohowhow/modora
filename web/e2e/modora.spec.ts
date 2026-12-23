@@ -329,25 +329,23 @@ test.describe('Modora full-stack E2E (real bin/modora + embedded web UI)', () =>
     expect(consoleErrors).toEqual([])
   })
 
-  test('mobile viewport (390x844): drawer navigation, cards, and clean layout', async ({ page }) => {
+  test('mobile viewports use bottom navigation, cards, and clean layout', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(baseUrl)
     await page.getByPlaceholder('请输入管理员密码').fill(adminPassword)
     await page.getByRole('button', { name: '进入控制台' }).click()
     await expect(page.getByText('欢迎回来')).toBeVisible()
 
-    // Open mobile navigation drawer and check Modules mobile card layout.
-    await page.locator('header button').first().click()
-    await expect(page.locator('.n-drawer')).toBeVisible()
-    await page.locator('.n-drawer').getByText('模块库').click()
+    // Use the fixed mobile bottom navigation and check Modules card layout.
+    const bottomNav = page.getByRole('navigation', { name: '主导航' })
+    await expect(bottomNav).toBeVisible()
+    await bottomNav.getByRole('button', { name: '模块库' }).click()
     await expect(page.getByRole('heading', { name: '模块库' })).toBeVisible()
     const modOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(modOverflow).toBeLessThanOrEqual(4)
 
-    // Navigate via mobile drawer to Subscriptions and inspect members, publish, and releases cards.
-    await page.locator('header button').first().click()
-    await expect(page.locator('.n-drawer')).toBeVisible()
-    await page.locator('.n-drawer').getByText('我的订阅').click()
+    // Navigate via bottom navigation to Subscriptions and inspect cards.
+    await bottomNav.getByRole('button', { name: '我的订阅' }).click()
     await expect(page.locator('.n-tabs-tab', { hasText: '包含的模块' })).toBeVisible()
     await expect(page.locator('.modora-member-row').first()).toBeVisible()
 
@@ -360,6 +358,13 @@ test.describe('Modora full-stack E2E (real bin/modora + embedded web UI)', () =>
     await expect(page.getByText('第 1 版').first()).toBeVisible()
     const relOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(relOverflow).toBeLessThanOrEqual(4)
+
+    for (const viewport of [{ width: 430, height: 932 }, { width: 768, height: 1024 }]) {
+      await page.setViewportSize(viewport)
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      expect(overflow).toBeLessThanOrEqual(4)
+      await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible()
+    }
   })
 
   test('module library uses #!name and parameter page renders decoded docs, quick picks, and line popover cleanly', async ({ page }) => {

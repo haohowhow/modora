@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NBadge, NButton, NDrawer, NDrawerContent, NSpace, NTag, NText, useMessage } from 'naive-ui'
+import { NBadge, NButton, NSpace, NTag, NText, useMessage } from 'naive-ui'
 import AppIcons, { type IconName } from './AppIcons.vue'
 import BrandIcon from './BrandIcon.vue'
 import ImportModuleModal from './ImportModuleModal.vue'
@@ -13,7 +13,6 @@ const { route } = useRouter()
 const { isMobile } = useBreakpoint(960)
 const message = useMessage()
 
-const mobileMenuOpen = ref(false)
 const importModalOpen = ref(false)
 
 interface NavItem {
@@ -57,7 +56,6 @@ const navItems = computed<NavItem[]>(() => [
 ])
 
 function go(path: string) {
-  mobileMenuOpen.value = false
   navigateTo(path)
 }
 
@@ -107,7 +105,6 @@ async function handleLockPreview() {
           <BrandIcon :size="34" />
           <div>
             <div style="font-size: 16px; font-weight: 700; line-height: 1.2">Modora</div>
-            <NText depth="3" style="font-size: 11.5px">Surge 模块合集管理</NText>
           </div>
         </div>
 
@@ -160,15 +157,6 @@ async function handleLockPreview() {
             }}
           </NTag>
         </NSpace>
-        <NText depth="3" style="font-size: 11.5px; display: block; margin-top: 4px">
-          {{
-            store.metaStatus.value.mode === 'mock'
-              ? '数据保存在浏览器，点此查看连接状态'
-              : store.unattendedStatus.value?.enabled
-                ? `无人值守运行中 · ${store.metaStatus.value.meta.version}`
-                : `版本 ${store.metaStatus.value.meta.version} · 点此查看详情`
-          }}
-        </NText>
       </div>
     </aside>
 
@@ -190,11 +178,6 @@ async function handleLockPreview() {
         "
       >
         <NSpace align="center" :size="10">
-          <NButton v-if="isMobile" quaternary circle @click="mobileMenuOpen = true">
-            <template #icon>
-              <AppIcons name="menu" :size="18" />
-            </template>
-          </NButton>
           <BrandIcon v-if="isMobile" :size="24" />
           <NText v-if="isMobile" strong style="font-size: 16px">Modora</NText>
           <NTag
@@ -252,42 +235,25 @@ async function handleLockPreview() {
         </NSpace>
       </header>
 
-      <main style="flex: 1; padding: 20px; max-width: 1180px; width: 100%; margin: 0 auto">
+      <main class="modora-main-content">
         <slot />
       </main>
     </div>
 
-    <!-- Mobile Navigation Drawer -->
-    <NDrawer v-model:show="mobileMenuOpen" placement="left" :width="250">
-      <NDrawerContent closable>
-        <template #header>
-          <NSpace align="center" :size="8">
-            <BrandIcon :size="24" />
-            <span>Modora</span>
-          </NSpace>
-        </template>
-        <div style="display: flex; flex-direction: column; gap: 6px">
-          <div
-            v-for="item in navItems"
-            :key="item.key"
-            class="modora-nav-item"
-            :class="{ active: route.section === item.key }"
-            @click="go(item.path)"
-          >
-            <NSpace align="center" :size="10">
-              <AppIcons :name="item.icon" :size="17" />
-              <span>{{ item.label }}</span>
-            </NSpace>
-            <NBadge
-              v-if="item.badge"
-              :value="item.badge"
-              :type="item.badgeType"
-              :max="99"
-            />
-          </div>
-        </div>
-      </NDrawerContent>
-    </NDrawer>
+    <nav v-if="isMobile" class="modora-bottom-nav" aria-label="主导航">
+      <button
+        v-for="item in navItems"
+        :key="item.key"
+        type="button"
+        class="modora-bottom-nav-item"
+        :class="{ active: route.section === item.key }"
+        :aria-current="route.section === item.key ? 'page' : undefined"
+        @click="go(item.path)"
+      >
+        <AppIcons :name="item.icon" :size="18" />
+        <span>{{ item.label }}</span>
+      </button>
+    </nav>
 
     <ImportModuleModal v-model:show="importModalOpen" />
   </div>

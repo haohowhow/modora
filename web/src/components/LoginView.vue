@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSpace, NText, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSpace, useMessage } from 'naive-ui'
 import { ApiError } from '../api'
 import BrandIcon from './BrandIcon.vue'
 import { useModoraStore } from '../composables/useModoraStore'
@@ -39,6 +39,7 @@ async function handleLogin() {
 
 <template>
   <div
+    class="modora-login-shell"
     style="
       min-height: 100vh;
       display: flex;
@@ -48,13 +49,12 @@ async function handleLogin() {
       background: var(--modora-bg-canvas);
     "
   >
-    <NCard style="width: 400px; max-width: 100%">
+    <NCard class="modora-login-card" style="width: 400px; max-width: 100%">
       <NSpace vertical :size="16">
         <NSpace align="center" :size="12">
           <BrandIcon :size="40" />
           <div>
             <div style="font-size: 18px; font-weight: 700">欢迎使用 Modora</div>
-            <NText depth="3" style="font-size: 12.5px">把多个 Surge 模块合成一个，手机一次安装长期更新</NText>
           </div>
         </NSpace>
 

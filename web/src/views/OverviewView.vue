@@ -88,9 +88,6 @@ async function copyDownloadPreview(url: string) {
     >
       <div>
         <h1 style="margin: 0; font-size: 22px; font-weight: 700">欢迎回来</h1>
-        <NText depth="3" style="font-size: 13.5px">
-          把常用的 Surge 模块合在一起，手机安装一次，以后改配置只需点一下发布。
-        </NText>
       </div>
       <NSpace :size="8">
         <NButton size="small" :loading="checkingUpdates" @click="handleCheckAllUpdates">
