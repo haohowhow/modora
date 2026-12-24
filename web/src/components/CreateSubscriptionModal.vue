@@ -139,7 +139,7 @@ async function handleSubmit() {
           v-model:value="autoPublishPolicy"
           :options="[
             { label: '手动确认后再发布（推荐）', value: 'manual' },
-            { label: '模块小更新时自动发布', value: 'safe' },
+            { label: '跟随无人值守策略自动发布', value: 'safe' },
             { label: '暂停自动更新', value: 'paused' },
           ]"
         />

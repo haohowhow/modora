@@ -1318,6 +1318,9 @@ func (s *Service) PublishRelease(ctx context.Context, actor, subscriptionID stri
 	if err != nil {
 		return PublishResponse{}, err
 	}
+	if actor == "unattended" && (row.AutoPublishPolicy != "safe" || row.ManualDraft || row.ActiveReleaseID == "") {
+		return PublishResponse{}, conflict("AUTO_PUBLISH_BLOCKED", "订阅状态已变化，已停止自动发布")
+	}
 	stored, err := s.loadStoredPreviewWith(ctx, tx, req.PreviewID, subscriptionID)
 	if err != nil {
 		return PublishResponse{}, err

@@ -167,7 +167,7 @@ export interface ModoraApi {
   revokeApiToken(id: string): Promise<ApiTokenRecord>
   listAuditEvents(): Promise<AuditEventRecord[]>
   getUnattendedStatus(): Promise<UnattendedStatus>
-  setUnattendedEnabled(enabled: boolean): Promise<UnattendedStatus>
+  setUnattendedEnabled(enabled: boolean, directUpdate?: boolean): Promise<UnattendedStatus>
   listUnattendedRuns(limit?: number): Promise<UnattendedRun[]>
   triggerUnattendedRun(): Promise<UnattendedRun>
   getUnattendedRun(id: string): Promise<UnattendedRunDetail>

@@ -94,7 +94,7 @@ describe('createHttpService', () => {
         }),
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ enabled: true, interval_seconds: 21600, running: false, updated_by: 'admin', updated_at: '', last_run: null }), {
+        new Response(JSON.stringify({ enabled: true, direct_update: true, interval_seconds: 21600, running: false, updated_by: 'admin', updated_at: '', last_run: null }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         }),
@@ -121,7 +121,8 @@ describe('createHttpService', () => {
     const api = createHttpService()
     const readyz = await api.getReadyzStatus()
     expect(readyz?.status).toBe('ready')
-    expect((await api.setUnattendedEnabled(true)).enabled).toBe(true)
+    expect((await api.setUnattendedEnabled(true, true)).direct_update).toBe(true)
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ enabled: true, direct_update: true }))
     await api.updateSubscriptionOverrides('sub1', [{ id: 'ov1', enabled: true, section: 'Rule', action: 'append', value: 'DOMAIN,x.com,DIRECT' }], 3)
     const ovHeaders = new Headers(fetchMock.mock.calls[2]?.[1]?.headers)
     expect(ovHeaders.get('If-Match')).toBe('3')

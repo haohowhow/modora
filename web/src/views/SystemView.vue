@@ -26,6 +26,7 @@ import AppIcons from '../components/AppIcons.vue'
 import TokenRevealModal from '../components/TokenRevealModal.vue'
 import { useModoraStore } from '../composables/useModoraStore'
 import { useRouter } from '../composables/useRouter'
+import { useBreakpoint } from '../composables/useBreakpoint'
 import type {
   ApiTokenScope,
   NotificationChannelResult,
@@ -36,6 +37,7 @@ import { copyTextToClipboard, formatLocalTime } from '../utils/format'
 
 const store = useModoraStore()
 const { route } = useRouter()
+const { isMobile } = useBreakpoint(960)
 const message = useMessage()
 
 type SystemTab = 'unattended' | 'notifications' | 'policies' | 'tokens' | 'audit' | 'backend'
@@ -163,11 +165,15 @@ function isTokenExpired(expiresAt: string | null): boolean {
   return !Number.isNaN(ms) && ms <= Date.now()
 }
 
-async function handleToggleUnattended(enabled: boolean) {
+async function handleToggleUnattended(enabled: boolean, directUpdate?: boolean) {
   togglingUnattended.value = true
   try {
-    await store.setUnattendedEnabled(enabled)
-    message.success(enabled ? '已开启无人值守模式' : '已关闭无人值守模式')
+    await store.setUnattendedEnabled(enabled, directUpdate)
+    if (directUpdate === undefined) {
+      message.success(enabled ? '已开启无人值守模式' : '已关闭无人值守模式')
+    } else {
+      message.success(directUpdate ? '已开启免确认更新' : '风险变更将等待确认')
+    }
   } catch (err) {
     message.error(err instanceof Error ? err.message : String(err))
   } finally {
@@ -362,18 +368,19 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
       <!-- Unattended Mode -->
       <NTabPane name="unattended" tab="无人值守">
         <NSpace vertical :size="14">
-          <NCard size="small" title="定时检查与低风险自动发布">
+          <NCard size="small" title="定时检查与更新">
             <template #header-extra>
               <NSpace align="center" :size="10">
                 <NSwitch
+                  aria-label="无人值守"
                   :value="Boolean(store.unattendedStatus.value?.enabled)"
                   :loading="togglingUnattended"
-                  @update:value="handleToggleUnattended"
+                  @update:value="handleToggleUnattended($event)"
                 />
                 <NButton
                   size="small"
                   type="primary"
-                  :disabled="!store.unattendedStatus.value?.enabled"
+                  :disabled="!store.unattendedStatus.value?.enabled || togglingUnattended || store.unattendedStatus.value?.running"
                   :loading="triggeringRun"
                   @click="handleTriggerRun"
                 >
@@ -383,11 +390,24 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
             </template>
 
             <NSpace vertical :size="10">
-              <NAlert type="info" :show-icon="false">
-                开启后，Modora 会按设定周期检查上游 URL 模块更新。仅对策略设为「模块小更新时自动发布」的订阅自动发布无风险更新；一旦发现新增脚本、定时任务、扩大 MITM 范围、关闭证书校验或存在未发布的人工草稿，将自动暂停并等待人工确认。
+              <NSpace align="center" justify="space-between">
+                <span>免确认直接更新</span>
+                <NSwitch
+                  aria-label="免确认直接更新"
+                  :value="Boolean(store.unattendedStatus.value?.direct_update)"
+                  :disabled="!store.unattendedStatus.value?.enabled || togglingUnattended"
+                  @update:value="handleToggleUnattended(true, $event)"
+                />
+              </NSpace>
+              <NAlert :type="store.unattendedStatus.value?.direct_update ? 'warning' : 'info'" :show-icon="false">
+                <template v-if="store.unattendedStatus.value?.direct_update">
+                  所有 URL 模块将自动更新，包括新增脚本、扩大 MITM 范围、关闭证书校验和输出敏感参数等变更。仅建议对可信来源开启。
+                </template>
+                <template v-else>定时检查 URL 模块，自动应用低风险更新。风险变更默认需确认，开启免确认后也会自动应用新增脚本、扩大 MITM 范围等变更。</template>
+                订阅需选择「跟随无人值守策略自动发布」并完成首次发布。人工草稿会暂停发布。
               </NAlert>
 
-              <NDescriptions bordered :column="3" size="small" label-placement="left">
+              <NDescriptions bordered :column="isMobile ? 1 : 3" size="small" label-placement="left">
                 <NDescriptionsItem label="当前状态">
                   <NTag :type="store.unattendedStatus.value?.enabled ? 'success' : 'default'" size="small">
                     {{ store.unattendedStatus.value?.enabled ? '已开启' : '已关闭' }}
@@ -741,7 +761,7 @@ function outcomeTagType(outcome: string): 'success' | 'warning' | 'error' | 'def
               </NSpace>
             </template>
 
-            <NDescriptions bordered :column="2" label-placement="left" size="small">
+            <NDescriptions bordered :column="isMobile ? 1 : 2" label-placement="left" size="small">
               <NDescriptionsItem label="后端服务">
                 <NTag :type="store.metaStatus.value.backendOnline ? 'success' : 'error'" size="small">
                   {{ store.metaStatus.value.backendOnline ? '已连接' : '离线' }}

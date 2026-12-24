@@ -86,7 +86,7 @@ ORDER BY s.id ASC`, formatTime(r.svc.now()))
 			if flags == nil {
 				flags = []string{}
 			}
-			if len(flags) > 0 {
+			if len(flags) > 0 && !unattended.DirectUpdate(ctx) {
 				decisions[i] = unattended.Decision{
 					TargetType:  "source",
 					TargetID:    sourceID,
@@ -100,11 +100,11 @@ ORDER BY s.id ASC`, formatTime(r.svc.now()))
 				return nil
 			}
 			versionID := outcome.Candidate.VersionID
-			// Safe candidate: promote it for all instances sharing this source.
+			// Promote the checked version for all instances sharing this source.
 			var instanceID string
 			err = r.svc.db.QueryRowContext(taskCtx, `SELECT id FROM instances WHERE source_id = ? AND archived_at IS NULL ORDER BY created_at ASC LIMIT 1`, sourceID).Scan(&instanceID)
 			if err == nil {
-				_, err = r.svc.AcceptModuleCandidate(taskCtx, "unattended", instanceID)
+				_, err = r.svc.acceptModuleCandidate(taskCtx, "unattended", instanceID, versionID)
 			}
 			if err != nil {
 				decisions[i] = unattended.Decision{
@@ -113,19 +113,23 @@ ORDER BY s.id ASC`, formatTime(r.svc.now()))
 					TargetLabel: sourceID,
 					Outcome:     unattended.OutcomeFailed,
 					ReasonCode:  "ACCEPT_CANDIDATE_FAILED",
-					RiskFlags:   []string{},
+					RiskFlags:   flags,
 					Detail:      map[string]any{"error": err.Error()},
 					CreatedAt:   now,
 				}
 				return nil
+			}
+			reason := "SAFE_SOURCE_UPDATE"
+			if len(flags) > 0 {
+				reason = "DIRECT_SOURCE_UPDATE"
 			}
 			decisions[i] = unattended.Decision{
 				TargetType:  "source",
 				TargetID:    sourceID,
 				TargetLabel: sourceID,
 				Outcome:     unattended.OutcomePublished,
-				ReasonCode:  "SAFE_SOURCE_UPDATE",
-				RiskFlags:   []string{},
+				ReasonCode:  reason,
+				RiskFlags:   flags,
 				Detail:      map[string]any{"versionId": versionID},
 				CreatedAt:   now,
 			}
@@ -251,7 +255,7 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 		for _, flag := range unconfirmed {
 			addFlag(flag)
 		}
-		if len(riskFlags) > 0 {
+		if len(riskFlags) > 0 && !unattended.DirectUpdate(ctx) {
 			nowStr := formatTime(now)
 			if _, err := r.svc.db.ExecContext(ctx, `UPDATE subscriptions SET auto_publish_policy = 'paused', updated_at = ? WHERE id = ?`, nowStr, subID); err != nil {
 				return nil, err
@@ -324,7 +328,7 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 				previewUnconfirmed = append(previewUnconfirmed, code)
 			}
 		}
-		if len(previewUnconfirmed) > 0 {
+		if len(previewUnconfirmed) > 0 && !unattended.DirectUpdate(ctx) {
 			nowStr := formatTime(now)
 			if _, err := r.svc.db.ExecContext(ctx, `UPDATE subscriptions SET auto_publish_policy = 'paused', updated_at = ? WHERE id = ?`, nowStr, subID); err != nil {
 				return nil, err
@@ -354,6 +358,14 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 			})
 			continue
 		}
+		reason := "SAFE_AUTO_PUBLISH"
+		if len(previewUnconfirmed) > 0 {
+			reason = "DIRECT_AUTO_PUBLISH"
+			confirmed = make([]string, 0, len(preview.Risks))
+			for _, risk := range preview.Risks {
+				confirmed = append(confirmed, risk.ID)
+			}
+		}
 		resp, err := r.svc.PublishRelease(ctx, "unattended", subID, PublishRequest{
 			PreviewID:              preview.ID,
 			ExpectedInputDigest:    preview.InputDigest,
@@ -365,7 +377,7 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 			r.svc.dispatchNotification(notify.EventError, "自动发布失败", freshRow.Name+"："+err.Error())
 			decisions = append(decisions, unattended.Decision{
 				TargetType: "subscription", TargetID: subID, TargetLabel: freshRow.Name,
-				Outcome: unattended.OutcomeFailed, ReasonCode: "PUBLISH_FAILED", RiskFlags: []string{},
+				Outcome: unattended.OutcomeFailed, ReasonCode: "PUBLISH_FAILED", RiskFlags: previewUnconfirmed,
 				Detail: map[string]any{"error": err.Error()}, CreatedAt: now,
 			})
 			continue
@@ -382,11 +394,11 @@ func (r *autoPublishRunner) Run(ctx context.Context) ([]unattended.Decision, err
 		if resp.Release != nil {
 			detail["seq"] = resp.Release.Seq
 			detail["releaseId"] = resp.Release.ID
-			r.svc.dispatchNotification(notify.EventAutoPublish, "订阅已自动发布", row.Name+" 已安全发布新版本")
+			r.svc.dispatchNotification(notify.EventAutoPublish, "订阅已自动发布", row.Name+" 已自动发布新版本")
 		}
 		decisions = append(decisions, unattended.Decision{
 			TargetType: "subscription", TargetID: subID, TargetLabel: row.Name,
-			Outcome: unattended.OutcomePublished, ReasonCode: "SAFE_AUTO_PUBLISH", RiskFlags: []string{},
+			Outcome: unattended.OutcomePublished, ReasonCode: reason, RiskFlags: previewUnconfirmed,
 			Detail: detail, CreatedAt: now,
 		})
 	}

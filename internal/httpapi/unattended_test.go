@@ -110,7 +110,7 @@ func TestUnattendedAPIWorkflow(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if status.Enabled || status.IntervalSeconds != 7200 || status.LastRun != nil {
+	if status.Enabled || status.DirectUpdate || status.IntervalSeconds != 7200 || status.LastRun != nil {
 		t.Fatalf("status = %+v", status)
 	}
 
@@ -145,8 +145,22 @@ func TestUnattendedAPIWorkflow(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
 		t.Fatalf("decode enabled status: %v", err)
 	}
-	if !status.Enabled || status.UpdatedBy != "test-api" {
+	if !status.Enabled || status.DirectUpdate || status.UpdatedBy != "test-api" {
 		t.Fatalf("enabled status = %+v", status)
+	}
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"enabled":true,"direct_update":true}`, true},
+		{`{"enabled":true}`, true},
+		{`{"enabled":true,"direct_update":false}`, false},
+	} {
+		rec = router.do(http.MethodPut, "/api/v1/unattended", []byte(tc.body))
+		status = unattended.Status{}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &status) != nil || status.DirectUpdate != tc.want {
+			t.Fatalf("PUT %s = %d %s", tc.body, rec.Code, rec.Body.String())
+		}
 	}
 
 	// Trigger a manual run synchronously.

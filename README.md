@@ -71,7 +71,8 @@ flowchart LR
    - 一键回滚复制历史字节生成新发布记录，自动暂停该订阅的自动发布并保留当前草稿；历史保留策略（默认 30 版）始终保护当前线上版、已固定版及回滚引用版。
 5. **无人值守巡检与风险门控**
    - 后台按 `MODORA_CHECK_INTERVAL`（默认 `6h`）去重巡检上游来源，失败按 `5m → 10m → 20m → 正常间隔` 指数退避。
-   - 无风险候选自动采纳；对策略为 `safe` 的订阅，检测到 `NEW_SCRIPT`、`NEW_CRON`、`EXPAND_MITM`、`DISABLE_CERT_VERIFY`、`PARAM_MIGRATION`、`EMPTY_MODULE` 或存在未发布人工草稿（`MANUAL_DRAFT_PENDING`）时自动暂停并记录逐条决策。
+   - 默认自动采纳无风险候选，对策略为 `safe` 的订阅，检测到 `NEW_SCRIPT`、`NEW_CRON`、`EXPAND_MITM`、`DISABLE_CERT_VERIFY`、`PARAM_MIGRATION`、`EMPTY_MODULE` 或存在未发布人工草稿（`MANUAL_DRAFT_PENDING`）时自动暂停并记录逐条决策。
+   - 「系统 → 无人值守 → 免确认直接更新」默认关闭。开启后自动采纳所有 URL 模块的风险变更，并为已有发布记录的 `safe` 订阅自动确认风险。人工草稿和编译阻断仍会阻止发布。
 6. **加密存储与纵深安全**
    - 上游 URL、原始模块、参数值、本地覆写、预览产物、发布快照、锁定脚本和通知地址均使用 AES-256-GCM 静态加密，启动与 `/readyz` 执行主密钥金丝雀校验。
    - 管理员密码采用 bcrypt 存储，登录接口启用滑动窗口限流（单 IP 5 分钟 5 次 / 全局 30 次）；浏览器使用 `HttpOnly` + `SameSite=Lax` 会话 Cookie 配合 `X-CSRF-Token` 与同源校验。

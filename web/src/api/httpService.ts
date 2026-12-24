@@ -411,10 +411,10 @@ export function createHttpService(): ModoraApi {
       return req<UnattendedStatus>('/api/v1/unattended')
     },
 
-    setUnattendedEnabled(enabled: boolean) {
+    setUnattendedEnabled(enabled: boolean, directUpdate?: boolean) {
       return req<UnattendedStatus>('/api/v1/unattended', {
         method: 'PUT',
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify({ enabled, direct_update: directUpdate }),
       })
     },
 

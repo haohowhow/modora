@@ -114,7 +114,9 @@ describe('mockService', () => {
   it('supports mock unattended mode, overrides, script locks, and notifications', async () => {
     const api = createMockService({ persist: false })
     await expect(api.triggerUnattendedRun()).rejects.toMatchObject({ status: 409 })
-    expect((await api.setUnattendedEnabled(true)).enabled).toBe(true)
+    expect((await api.setUnattendedEnabled(true)).direct_update).toBe(false)
+    await api.setUnattendedEnabled(true, true)
+    expect((await api.setUnattendedEnabled(true)).direct_update).toBe(true)
     expect((await api.triggerUnattendedRun()).status).toBe('completed')
 
     const sub = await api.getSubscription('sub_daily')

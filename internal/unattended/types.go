@@ -35,9 +35,10 @@ const (
 
 // Mode is the persisted runtime switch for unattended mode.
 type Mode struct {
-	Enabled   bool      `json:"enabled"`
-	UpdatedBy string    `json:"updated_by"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Enabled      bool      `json:"enabled"`
+	DirectUpdate bool      `json:"direct_update"`
+	UpdatedBy    string    `json:"updated_by"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // Run records one unattended cycle and its aggregate outcome.
@@ -73,6 +74,7 @@ type Decision struct {
 // Status is the public unattended-mode snapshot returned by the API.
 type Status struct {
 	Enabled         bool      `json:"enabled"`
+	DirectUpdate    bool      `json:"direct_update"`
 	IntervalSeconds int64     `json:"interval_seconds"`
 	Running         bool      `json:"running"`
 	UpdatedBy       string    `json:"updated_by"`

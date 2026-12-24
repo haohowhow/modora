@@ -889,7 +889,8 @@ func registerUnattendedRoutes(api *gin.RouterGroup, svc UnattendedService) {
 
 	group.PUT("", func(c *gin.Context) {
 		var req struct {
-			Enabled *bool `json:"enabled"`
+			Enabled      *bool `json:"enabled"`
+			DirectUpdate *bool `json:"direct_update"`
 		}
 		if !decodeStrictJSON(c, &req) {
 			return
@@ -898,7 +899,7 @@ func registerUnattendedRoutes(api *gin.RouterGroup, svc UnattendedService) {
 			writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "enabled is required")
 			return
 		}
-		status, err := svc.SetEnabled(c.Request.Context(), *req.Enabled, actorFromContext(c))
+		status, err := svc.UpdateMode(c.Request.Context(), *req.Enabled, req.DirectUpdate, actorFromContext(c))
 		if err != nil {
 			writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update unattended mode")
 			return

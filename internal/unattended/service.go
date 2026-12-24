@@ -104,6 +104,7 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	}
 	return Status{
 		Enabled:         mode.Enabled,
+		DirectUpdate:    mode.DirectUpdate,
 		IntervalSeconds: int64(s.interval / time.Second),
 		Running:         s.running.Load(),
 		UpdatedBy:       mode.UpdatedBy,
@@ -114,19 +115,34 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 
 // SetEnabled toggles unattended mode and records an audit event.
 func (s *Service) SetEnabled(ctx context.Context, enabled bool, actor string) (Status, error) {
+	return s.UpdateMode(ctx, enabled, nil, actor)
+}
+
+// UpdateMode preserves the current confirmation policy when direct is omitted.
+func (s *Service) UpdateMode(ctx context.Context, enabled bool, direct *bool, actor string) (Status, error) {
 	if strings.TrimSpace(actor) == "" {
 		actor = "local"
 	}
 	now := s.now()
-	if _, err := s.repo.SetMode(ctx, enabled, actor, now); err != nil {
+	mode, err := s.repo.setMode(ctx, enabled, direct, actor, now)
+	if err != nil {
 		return Status{}, err
 	}
 	if err := s.repo.RecordAudit(ctx, actor, "unattended.mode.update", "unattended_mode", "1", "success", map[string]any{
-		"enabled": enabled,
+		"enabled":       enabled,
+		"direct_update": mode.DirectUpdate,
 	}, now); err != nil {
 		return Status{}, err
 	}
 	return s.Status(ctx)
+}
+
+type directUpdateKey struct{}
+
+// DirectUpdate returns the policy captured at the start of this cycle.
+func DirectUpdate(ctx context.Context) bool {
+	direct, _ := ctx.Value(directUpdateKey{}).(bool)
+	return direct
 }
 
 // RunOnce executes one unattended cycle synchronously. It returns ErrDisabled
@@ -152,6 +168,7 @@ func (s *Service) RunOnce(ctx context.Context, trigger Trigger) (Run, error) {
 		return Run{}, err
 	}
 
+	ctx = context.WithValue(ctx, directUpdateKey{}, mode.DirectUpdate)
 	runners := s.runnerSnapshot()
 	names := make([]string, 0, len(runners))
 	var decisions []Decision

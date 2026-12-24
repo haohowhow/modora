@@ -90,11 +90,11 @@ ON CONFLICT(id) DO NOTHING`, boolToInt(defaultEnabled), formatTime(now))
 
 // GetMode loads the current unattended mode state.
 func (r *Repository) GetMode(ctx context.Context) (Mode, error) {
-	var enabled int
+	var enabled, direct int
 	var updatedBy, updatedAt string
 	err := r.db.QueryRowContext(ctx, `
-SELECT enabled, updated_by, updated_at FROM unattended_mode WHERE id = 1
-`).Scan(&enabled, &updatedBy, &updatedAt)
+SELECT enabled, direct_update, updated_by, updated_at FROM unattended_mode WHERE id = 1
+`).Scan(&enabled, &direct, &updatedBy, &updatedAt)
 	if err != nil {
 		return Mode{}, fmt.Errorf("get unattended mode: %w", err)
 	}
@@ -102,19 +102,24 @@ SELECT enabled, updated_by, updated_at FROM unattended_mode WHERE id = 1
 	if err != nil {
 		return Mode{}, err
 	}
-	return Mode{Enabled: enabled == 1, UpdatedBy: updatedBy, UpdatedAt: t}, nil
+	return Mode{Enabled: enabled == 1, DirectUpdate: direct == 1, UpdatedBy: updatedBy, UpdatedAt: t}, nil
 }
 
 // SetMode persists the unattended mode switch and returns the updated state.
 func (r *Repository) SetMode(ctx context.Context, enabled bool, actor string, now time.Time) (Mode, error) {
+	return r.setMode(ctx, enabled, nil, actor, now)
+}
+
+func (r *Repository) setMode(ctx context.Context, enabled bool, direct *bool, actor string, now time.Time) (Mode, error) {
 	if actor == "" {
 		actor = "system"
 	}
 	_, err := r.db.ExecContext(ctx, `
-INSERT INTO unattended_mode (id, enabled, updated_by, updated_at)
-VALUES (1, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-		boolToInt(enabled), actor, formatTime(now))
+INSERT INTO unattended_mode (id, enabled, direct_update, updated_by, updated_at)
+VALUES (1, ?, COALESCE(?, 0), ?, ?)
+ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, direct_update = COALESCE(?, unattended_mode.direct_update),
+  updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+		boolToInt(enabled), direct, actor, formatTime(now), direct)
 	if err != nil {
 		return Mode{}, fmt.Errorf("set unattended mode: %w", err)
 	}

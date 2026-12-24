@@ -1135,6 +1135,11 @@ func (s *Service) checkSource(ctx context.Context, actor, sourceID string) (sour
 	if err != nil {
 		return sourceCheckOutcome{}, internalError(err)
 	}
+	// Revalidate pending candidates after a switch to direct updates. A 304
+	// would otherwise leave the candidate waiting indefinitely.
+	if unattended.DirectUpdate(ctx) && src.CandidateVersionID != "" {
+		src.ETag, src.LastModified = "", ""
+	}
 	resp, err := s.fetcher.Fetch(ctx, fetch.Request{URL: rawURL, ETag: src.ETag, LastModified: src.LastModified})
 	if err != nil {
 		s.recordSourceFailure(ctx, sourceID, err)
@@ -1332,6 +1337,10 @@ WHERE i.archived_at IS NULL AND s.candidate_version_id IS NOT NULL`)
 
 // AcceptModuleCandidate promotes the pending source candidate to accepted.
 func (s *Service) AcceptModuleCandidate(ctx context.Context, actor, id string) (ModuleInstance, error) {
+	return s.acceptModuleCandidate(ctx, actor, id, "")
+}
+
+func (s *Service) acceptModuleCandidate(ctx context.Context, actor, id, expectedVersion string) (ModuleInstance, error) {
 	now := formatTime(s.now())
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1342,7 +1351,7 @@ func (s *Service) AcceptModuleCandidate(ctx context.Context, actor, id string) (
 	if err != nil {
 		return ModuleInstance{}, err
 	}
-	if row.CandidateVersionID == "" {
+	if row.CandidateVersionID == "" || (expectedVersion != "" && row.CandidateVersionID != expectedVersion) {
 		return ModuleInstance{}, badRequest("NO_CANDIDATE_UPDATE", "当前没有待接受的上游候选版本")
 	}
 	res, err := tx.ExecContext(ctx, `

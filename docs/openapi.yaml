@@ -947,6 +947,7 @@ paths:
               additionalProperties: false
               properties:
                 enabled: { type: boolean }
+                direct_update: { type: boolean, description: Apply risky updates without review. Omit to preserve the current setting. }
       responses:
         '200':
           description: Updated snapshot
@@ -1336,6 +1337,7 @@ components:
       type: object
       properties:
         enabled: { type: boolean }
+        direct_update: { type: boolean }
         interval_seconds: { type: integer }
         running: { type: boolean }
         updated_by: { type: string }

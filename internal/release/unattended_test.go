@@ -8,6 +8,15 @@ import (
 )
 
 func TestUnattendedRunnersSafeUpdateThenRiskPause(t *testing.T) {
+	testUnattendedUpdates(t, false)
+}
+
+func TestUnattendedDirectUpdate(t *testing.T) {
+	testUnattendedUpdates(t, true)
+}
+
+func testUnattendedUpdates(t *testing.T, direct bool) {
+	t.Helper()
 	ctx := context.Background()
 	svc, fetcher := newReleaseTestService(t)
 
@@ -75,6 +84,39 @@ func TestUnattendedRunnersSafeUpdateThenRiskPause(t *testing.T) {
 	}
 	if len(decisions) != 1 || decisions[0].Outcome != unattended.OutcomePaused || len(decisions[0].RiskFlags) == 0 {
 		t.Fatalf("risky source decisions = %+v", decisions)
+	}
+	if direct {
+		scheduler := unattended.NewService(unattended.NewRepository(svc.db), unattended.Options{})
+		for _, runner := range []unattended.Runner{sourceRunner, autoRunner} {
+			if err := scheduler.RegisterRunner(runner); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := scheduler.UpdateMode(ctx, true, &direct, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		run, err := scheduler.RunOnce(ctx, unattended.TriggerSchedule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fetcher.last.ETag != "" {
+			t.Fatal("pending candidate was not revalidated")
+		}
+		_, decisions, err := scheduler.GetRun(ctx, run.ID)
+		if err != nil || len(decisions) != 2 {
+			t.Fatalf("direct decisions = %+v err=%v", decisions, err)
+		}
+		for _, d := range decisions {
+			if d.Outcome != unattended.OutcomePublished || len(d.RiskFlags) == 0 ||
+				(d.ReasonCode != "DIRECT_SOURCE_UPDATE" && d.ReasonCode != "DIRECT_AUTO_PUBLISH") {
+				t.Fatalf("unexpected direct update decision: %+v", d)
+			}
+		}
+		releases, err := svc.ListReleases(ctx, sub.ID)
+		if err != nil || len(releases) != 3 {
+			t.Fatalf("direct releases = %+v err=%v", releases, err)
+		}
+		return
 	}
 	// If the user accepts it, auto-publish detects the risk and pauses the subscription.
 	accepted, err := svc.AcceptModuleCandidate(ctx, "admin", mod.ID)

@@ -37,7 +37,7 @@ type ReadinessStore interface {
 // UnattendedService exposes unattended-mode operations to the HTTP layer.
 type UnattendedService interface {
 	Status(ctx context.Context) (unattended.Status, error)
-	SetEnabled(ctx context.Context, enabled bool, actor string) (unattended.Status, error)
+	UpdateMode(ctx context.Context, enabled bool, direct *bool, actor string) (unattended.Status, error)
 	RunOnce(ctx context.Context, trigger unattended.Trigger) (unattended.Run, error)
 	ListRuns(ctx context.Context, limit int) ([]unattended.Run, error)
 	GetRun(ctx context.Context, id string) (unattended.Run, []unattended.Decision, error)

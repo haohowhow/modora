@@ -300,7 +300,7 @@ function handleSubscriptionCreated(payload: {
               :value="currentSub.autoPublishPolicy"
               :options="[
                 { label: '手动确认后再发布（推荐）', value: 'manual' },
-                { label: '模块小更新时自动发布', value: 'safe' },
+                { label: '跟随无人值守策略自动发布', value: 'safe' },
                 { label: '已暂停自动发布', value: 'paused' },
               ]"
               @update:value="handlePolicyChange"
@@ -423,7 +423,7 @@ function handleSubscriptionCreated(payload: {
             v-model:value="editPolicy"
             :options="[
               { label: '手动确认后再发布（推荐）', value: 'manual' },
-              { label: '模块小更新时自动发布', value: 'safe' },
+              { label: '跟随无人值守策略自动发布', value: 'safe' },
               { label: '已暂停自动发布', value: 'paused' },
             ]"
           />

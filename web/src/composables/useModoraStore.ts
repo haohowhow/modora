@@ -394,9 +394,9 @@ export function useModoraStore() {
     }
   }
 
-  async function setUnattendedEnabled(enabled: boolean) {
+  async function setUnattendedEnabled(enabled: boolean, directUpdate?: boolean) {
     try {
-      const res = await apiService.setUnattendedEnabled(enabled)
+      const res = await apiService.setUnattendedEnabled(enabled, directUpdate)
       unattendedStatus.value = res
       await refreshAll()
       return res

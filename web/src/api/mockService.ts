@@ -108,6 +108,7 @@ export function createMockService(options: MockServiceOptions = {}): ModoraApi {
 
   let state: MockState = loadState()
   let mockUnattendedEnabled = false
+  let mockDirectUpdate = false
   const mockUnattendedRuns: UnattendedRun[] = []
   let mockNotif: NotificationConfig = {
     enabled: false,
@@ -1253,6 +1254,7 @@ export function createMockService(options: MockServiceOptions = {}): ModoraApi {
     async getUnattendedStatus(): Promise<UnattendedStatus> {
       return {
         enabled: mockUnattendedEnabled,
+        direct_update: mockDirectUpdate,
         interval_seconds: 21600,
         running: false,
         updated_by: 'admin',
@@ -1261,10 +1263,12 @@ export function createMockService(options: MockServiceOptions = {}): ModoraApi {
       }
     },
 
-    async setUnattendedEnabled(enabled: boolean): Promise<UnattendedStatus> {
+    async setUnattendedEnabled(enabled: boolean, directUpdate?: boolean): Promise<UnattendedStatus> {
       mockUnattendedEnabled = enabled
+      if (directUpdate !== undefined) mockDirectUpdate = directUpdate
       return {
         enabled: mockUnattendedEnabled,
+        direct_update: mockDirectUpdate,
         interval_seconds: 21600,
         running: false,
         updated_by: 'admin',

@@ -291,6 +291,7 @@ export interface UnattendedDecision {
 }
 
 export interface UnattendedStatus {
+  direct_update: boolean
   enabled: boolean
   interval_seconds: number
   running: boolean
