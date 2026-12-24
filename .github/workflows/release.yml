@@ -1,9 +1,8 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -13,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -33,7 +34,7 @@ jobs:
           cp -R web/dist/. internal/webui/dist/
       - name: Build release assets
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ github.event.release.tag_name }}
           COMMIT: ${{ github.sha }}
         run: |
           mkdir -p release
@@ -48,6 +49,6 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ github.event.release.tag_name }}
         run: |
-          gh release create "$VERSION" release/* --verify-tag --title "$VERSION" --generate-notes
+          gh release upload "$VERSION" release/*
