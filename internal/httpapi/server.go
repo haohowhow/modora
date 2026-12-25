@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strconv"
@@ -49,6 +50,7 @@ type keyCanaryVerifier interface {
 
 // Options configures the HTTP router.
 type Options struct {
+	ConsoleAuth  config.ConsoleAuth
 	Build        config.BuildInfo
 	Store        ReadinessStore
 	KeyFile      string
@@ -177,7 +179,7 @@ func NewRouter(opts Options) *gin.Engine {
 	registerSessionRoutes(api, opts)
 
 	protected := api.Group("")
-	protected.Use(authMiddleware(opts.Auth))
+	protected.Use(authMiddleware(opts.Auth, opts.ConsoleAuth))
 	if opts.Release != nil {
 		registerReleaseRoutes(protected, opts.Release, opts.Auth)
 	}
@@ -330,7 +332,20 @@ func sessionTokenFromRequest(c *gin.Context) string {
 	return strings.TrimSpace(cookie)
 }
 
-func authMiddleware(authSvc *auth.Service) gin.HandlerFunc {
+// Trust only the immediate peer, never forwarded client addresses.
+func consoleActor(c *gin.Context, cfg config.ConsoleAuth) string {
+	if cfg.Mode == "none" {
+		return "anonymous"
+	}
+	peer, err := netip.ParseAddrPort(c.Request.RemoteAddr)
+	users := c.Request.Header.Values("Remote-User")
+	if cfg.Mode != "proxy" || err != nil || peer.Addr().Unmap() != cfg.TrustedProxy || len(users) != 1 || strings.Contains(users[0], ",") {
+		return ""
+	}
+	return strings.TrimSpace(users[0])
+}
+
+func authMiddleware(authSvc *auth.Service, cfg config.ConsoleAuth) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if authSvc == nil {
 			writeError(c, http.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "authentication service is not configured")
@@ -370,6 +385,26 @@ func authMiddleware(authSvc *auth.Service) gin.HandlerFunc {
 		if isUnsafeMethod(c.Request.Method) && !checkCrossOrigin(c) {
 			writeError(c, http.StatusForbidden, "CSRF_ORIGIN_REJECTED", "cross-origin write request rejected")
 			c.Abort()
+			return
+		}
+		if !cfg.Password() {
+			actor := consoleActor(c, cfg)
+			if actor == "" {
+				writeError(c, http.StatusUnauthorized, "UNAUTHENTICATED", "需要可信代理提供登录身份")
+				c.Abort()
+				return
+			}
+			if isUnsafeMethod(c.Request.Method) {
+				token, err := c.Cookie(csrfCookieName)
+				if err != nil || token == "" || token != c.GetHeader(csrfHeaderName) {
+					writeError(c, http.StatusForbidden, "CSRF_TOKEN_INVALID", "invalid or missing CSRF token")
+					c.Abort()
+					return
+				}
+			}
+			c.Set(actorKey, actor)
+			c.Set(authKindKey, cfg.Mode)
+			c.Next()
 			return
 		}
 		rawSession := sessionTokenFromRequest(c)

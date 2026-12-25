@@ -24,6 +24,16 @@ describe('createHttpService', () => {
     )
   })
 
+  it.each(['none', 'proxy'])('uses %s authentication without a password', async (authMode) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ authenticated: true, authMode, csrfToken: 'csrf-auto' }))
+      .mockResolvedValueOnce(Response.json({ id: 'm1', alias: 'Renamed' }))
+    const api = createHttpService()
+    expect(await api.getSession()).toEqual({ authenticated: true, authMode })
+    await api.updateModule('m1', { alias: 'Renamed' })
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('X-CSRF-Token')).toBe('csrf-auto')
+  })
+
   it('caches csrfToken from login and sends X-CSRF-Token on unsafe requests', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')

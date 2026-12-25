@@ -12,6 +12,8 @@ services:
       - "127.0.0.1:8765:8765"
     environment:
       MODORA_LISTEN: "0.0.0.0:8765"
+      MODORA_AUTH_MODE: ${MODORA_AUTH_MODE:-password}
+      MODORA_TRUSTED_PROXY: ${MODORA_TRUSTED_PROXY:-}
       MODORA_DB: /data/modora.db
       MODORA_PUBLIC_URL: ${MODORA_PUBLIC_URL:?set MODORA_PUBLIC_URL}
       MODORA_KEY_FILE: /run/secrets/modora_key

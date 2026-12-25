@@ -32,6 +32,7 @@ const THEME_STORAGE_KEY = 'modora_theme_mode'
 
 const initialized = ref(false)
 const loading = ref(false)
+const passwordLogin = ref(true)
 const authenticated = ref(apiService.mode === 'mock')
 const bootstrapError = ref<string | null>(null)
 const isDark = ref(
@@ -149,6 +150,7 @@ export function useModoraStore() {
     loading.value = true
     try {
       const sessionRes = await apiService.getSession()
+      passwordLogin.value = (sessionRes.authMode ?? 'password') === 'password'
       authenticated.value = sessionRes.authenticated
       if (!sessionRes.authenticated) {
         clearProtectedState()
@@ -517,6 +519,7 @@ export function useModoraStore() {
     initialized,
     loading,
     authenticated,
+    passwordLogin,
     bootstrapError,
     isDark,
     metaStatus,

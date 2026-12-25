@@ -1,12 +1,15 @@
 openapi: 3.1.0
 info:
   title: Modora API
-  version: 0.1.0-dev
+  version: 0.2.0
   description: |
     Self-hosted Surge module aggregation service backend prototype.
-    Management endpoints use a session cookie (HttpOnly, SameSite=Lax) paired
+    By default management endpoints use a session cookie (HttpOnly, SameSite=Lax) paired
     with an X-CSRF-Token header (matching the modora_csrf cookie) on unsafe
     methods, or a scoped Bearer API token (which skips cookie CSRF checks).
+    In proxy mode a trusted peer must supply Remote-User for console access.
+    In none mode console access is anonymous. Both modes disable password
+    login/logout and still require the CSRF cookie and header on console writes.
     Subscription download endpoints use the per-subscription token embedded in
     the URL (redacted from access and panic logs).
 servers:
@@ -114,6 +117,7 @@ paths:
                 type: object
                 properties:
                   authenticated: { type: boolean }
+                  authMode: { type: string, enum: [password, proxy, none], default: password }
                   csrfToken: { type: string }
     delete:
       summary: Revoke current session and clear cookies (requires X-CSRF-Token when session cookie is valid)

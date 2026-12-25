@@ -111,3 +111,22 @@ func TestValidatePublicURL(t *testing.T) {
 		t.Fatalf("Load() PublicURL = %q, err=%v; want https://example.com", cfg.PublicURL, err)
 	}
 }
+
+func TestConsoleModes(t *testing.T) {
+	t.Setenv("MODORA_TRUSTED_PROXY", "")
+	for _, mode := range []string{"", "password", "none", "proxy", "off"} {
+		t.Setenv("MODORA_AUTH_MODE", mode)
+		cfg, err := Load()
+		if (err != nil) != (mode == "proxy" || mode == "off") {
+			t.Fatalf("%q: %v", mode, err)
+		}
+		if err == nil && cfg.ConsoleAuth.Password() != (mode != "none") {
+			t.Fatal(mode)
+		}
+	}
+	t.Setenv("MODORA_AUTH_MODE", "proxy")
+	t.Setenv("MODORA_TRUSTED_PROXY", "127.0.0.1")
+	if _, err := Load(); err != nil {
+		t.Fatal(err)
+	}
+}

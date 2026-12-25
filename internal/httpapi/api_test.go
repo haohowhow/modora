@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -511,4 +512,72 @@ func itoaTest(v int) string {
 		v /= 10
 	}
 	return digits
+}
+
+func TestConsoleModes(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Migrate(context.Background(), migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	svc := auth.NewService(st.DB(), nil)
+	if err := svc.InitAdmin(context.Background(), "", "password123"); err != nil {
+		t.Fatal(err)
+	}
+	oldSession, _, err := svc.Authenticate(context.Background(), "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"none", "proxy"} {
+		t.Run(mode, func(t *testing.T) {
+			opts := Options{Auth: svc, ConsoleAuth: config.ConsoleAuth{Mode: mode, TrustedProxy: netip.MustParseAddr("192.0.2.1")}}
+			router := gin.New()
+			api := router.Group("")
+			registerSessionRoutes(api, opts)
+			api.Any("/protected", authMiddleware(opts.Auth, opts.ConsoleAuth), func(c *gin.Context) { c.String(200, actorFromContext(c)) })
+			var csrf string
+			request := func(method, path, peer, user, header, origin string, want int) *httptest.ResponseRecorder {
+				t.Helper()
+				req := httptest.NewRequest(method, path, nil)
+				req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: oldSession})
+				req.RemoteAddr = peer + ":1234"
+				req.Header.Set("X-Forwarded-For", "192.0.2.1")
+				req.Header.Set("Remote-User", user)
+				req.Header.Set(csrfHeaderName, header)
+				req.Header.Set("Origin", origin)
+				req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: csrf})
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if rec.Code != want {
+					t.Fatalf("%s %s: got %d want %d: %s", method, path, rec.Code, want, rec.Body)
+				}
+				return rec
+			}
+			const peer = "192.0.2.1"
+			want := "anonymous"
+			if mode == "proxy" {
+				want = "alice"
+				request("GET", "/protected", "192.0.2.2", "alice", "", "", 401)
+				request("GET", "/protected", peer, "", "", "", 401)
+			}
+			request("POST", "/sessions", peer, "alice", "", "", 403)
+			rec := request("GET", "/sessions/current", peer, "alice", "", "", 200)
+			for _, cookie := range rec.Result().Cookies() {
+				if cookie.Name == csrfCookieName {
+					csrf = cookie.Value
+				}
+			}
+			if csrf == "" || !strings.Contains(rec.Body.String(), csrf) {
+				t.Fatal(rec.Body)
+			}
+			request("POST", "/protected", peer, "alice", "", "", 403)
+			request("POST", "/protected", peer, "alice", csrf, "https://other.test", 403)
+			if got := request("POST", "/protected", peer, "alice", csrf, "", 200).Body.String(); got != want {
+				t.Fatal(got)
+			}
+		})
+	}
 }

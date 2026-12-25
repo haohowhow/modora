@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -32,8 +33,16 @@ func CurrentBuildInfo() BuildInfo {
 	}
 }
 
+type ConsoleAuth struct {
+	Mode         string
+	TrustedProxy netip.Addr
+}
+
+func (a ConsoleAuth) Password() bool { return a.Mode == "" || a.Mode == "password" }
+
 // Config holds runtime settings loaded from MODORA_* environment variables.
 type Config struct {
+	ConsoleAuth       ConsoleAuth
 	Listen            string
 	DBPath            string
 	PublicURL         string
@@ -52,6 +61,19 @@ func Load() (Config, error) {
 		KeyFile:        strings.TrimSpace(os.Getenv("MODORA_KEY_FILE")),
 		CheckInterval:  6 * time.Hour,
 		RetainReleases: 30,
+	}
+
+	cfg.ConsoleAuth.Mode = envOrDefault("MODORA_AUTH_MODE", "password")
+	switch cfg.ConsoleAuth.Mode {
+	case "password", "none":
+	case "proxy":
+		ip, err := netip.ParseAddr(strings.TrimSpace(os.Getenv("MODORA_TRUSTED_PROXY")))
+		if err != nil || ip.IsUnspecified() {
+			return Config{}, fmt.Errorf("proxy mode requires a valid MODORA_TRUSTED_PROXY IP address")
+		}
+		cfg.ConsoleAuth.TrustedProxy = ip.Unmap()
+	default:
+		return Config{}, fmt.Errorf("MODORA_AUTH_MODE must be password, none or proxy")
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("MODORA_CHECK_INTERVAL")); raw != "" {

@@ -94,11 +94,12 @@ chmod 0644 secrets/master.key
 # 说明：父目录 secrets/ 权限为 0700 可防止宿主机其他用户读取，
 # 密钥文件设 0644 可确保容器内 UID 10001 在标准与 Rootless Docker 下均可读取。
 cp .env.example .env
-# 编辑 .env，设置 MODORA_VERSION（如 0.1.0）和 MODORA_PUBLIC_URL（如 https://modora.your-domain.com）
+# 编辑 .env，设置 MODORA_VERSION（如 0.2.0）和 MODORA_PUBLIC_URL（如 https://modora.your-domain.com）
 
 docker compose config --quiet
 docker compose build
 docker compose run --rm modora migrate
+# 仅 password 模式首次部署需要初始化管理员
 docker compose run --rm modora admin init
 docker compose up -d
 docker compose ps
@@ -157,6 +158,8 @@ export MODORA_PUBLIC_URL="https://modora.example.com"
 
 | 变量 | 适用命令 | 说明 |
 |---|---|---|
+| `MODORA_AUTH_MODE` | `password` | 控制台认证方式，可选 `none` 或 `proxy`，见[认证配置](#控制台认证) |
+| `MODORA_TRUSTED_PROXY` | 空 | proxy 模式必填，直连 Modora 的反向代理 IP |
 | `MODORA_ADMIN_PASSWORD` | `modora admin init` | 非交互式指定管理员密码（至少 8 位）；未设置时交互式无回显输入 |
 | `MODORA_URL` | 命令行控制（HTTP 模式） | 目标 Modora 服务地址（默认回退为 `http://$MODORA_LISTEN`） |
 | `MODORA_API_TOKEN` | `modora mcp` / 命令行控制 | 作用域 API 令牌（`mod_tok_...`），HTTP 与 `--direct` 模式均严格校验权限 |
@@ -212,3 +215,33 @@ export MODORA_PUBLIC_URL="https://modora.example.com"
 代码已实现 M0–M6 全部核心能力，并通过了 `make check`、`make test`、解析器模糊测试（`FuzzParse`）、Playwright 桌面/移动端 E2E、CLI 备份恢复演练与 Docker Compose 容器冒烟验证（详见 [`docs/progress.md`](docs/progress.md)）。
 
 > **待人工验证项**：在迁移日常使用的原生 Surge 模块前，请按 [`DEVELOPMENT.md`](DEVELOPMENT.md) 第 11 节在真实 iPhone Surge 设备、正式域名与 HTTPS 反向代理环境下完成真机验收清单。
+
+## 控制台认证
+
+修改环境变量后重启服务。使用 Compose 时修改 `.env`，运行 `docker compose up -d --build`。默认保留原有密码登录。切换到以下两种模式可跳过 `admin init`，已有密码会话在这两种模式下无效。切回 `password` 时需要已初始化的管理员。
+
+- **免密访问** 设置 `MODORA_AUTH_MODE=none`。任何能连接服务的人都能管理模块、发布订阅和创建令牌。仅用于隔离的可信环境，切勿通过公网反代开放。
+- **Authelia 等外部认证** 设置 `MODORA_AUTH_MODE=proxy` 和 `MODORA_TRUSTED_PROXY=127.0.0.1`（示例为同机原生部署）。填写 Modora 实际看到的代理对端 IP，容器部署建议使用独立网络和固定代理 IP。禁止绕过代理直连后端，避免其他客户端共享可信源 IP。
+
+以下 Caddy 示例假设 Authelia 已配置该域名的访问策略。仅授权管理员，所有通过认证的用户都具有完整管理权限。退出时请在认证服务注销。
+
+```caddyfile
+modora.example.com {
+    @download path /sub/* /sub-asset/*
+    handle @download {
+        reverse_proxy 127.0.0.1:8765
+    }
+    handle {
+        route {
+            request_header -Remote-User
+            forward_auth 127.0.0.1:9091 {
+                uri /api/authz/forward-auth
+                copy_headers Remote-User
+            }
+            reverse_proxy 127.0.0.1:8765
+        }
+    }
+}
+```
+
+代理必须清除客户端提交的 `Remote-User`，仅复制认证服务返回的用户名。Modora 每次请求都会检查代理来源和身份。订阅下载仍校验链接令牌。上例也会要求 API 和 MCP 客户端通过 Authelia，Modora 收到 Bearer 令牌后仍校验令牌权限。

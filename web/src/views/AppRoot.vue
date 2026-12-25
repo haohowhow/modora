@@ -19,7 +19,7 @@ onMounted(() => {
 })
 
 const showLogin = computed(
-  () => route.value.section === 'login' || !store.authenticated.value,
+  () => (store.passwordLogin.value && route.value.section === 'login') || !store.authenticated.value,
 )
 </script>
 
@@ -40,6 +40,10 @@ const showLogin = computed(
       <NText depth="3" style="display: block; margin-top: 12px">正在加载 Modora 控制台...</NText>
     </template>
   </div>
+  <NResult v-else-if="showLogin && !store.passwordLogin.value" status="warning"
+    title="未获取到代理登录身份" description="请通过认证代理访问控制台，或重新登录认证服务。">
+    <template #footer><NButton tag="a" href="/">重新访问</NButton></template>
+  </NResult>
   <LoginView v-else-if="showLogin" />
   <AppShell v-else>
     <OverviewView v-if="route.section === 'overview'" />

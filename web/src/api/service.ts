@@ -101,7 +101,7 @@ export interface ModoraApi {
 
   getMetaStatus(): Promise<MetaStatus>
   getReadyzStatus(): Promise<ReadyzStatus | null>
-  getSession(): Promise<{ authenticated: boolean }>
+  getSession(): Promise<{ authenticated: boolean; authMode?: 'password' | 'proxy' | 'none' }>
   login(password: string): Promise<{ authenticated: boolean }>
   logout(): Promise<void>
 

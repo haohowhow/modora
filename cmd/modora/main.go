@@ -593,16 +593,17 @@ func runServe(logger *slog.Logger) error {
 	mcpSrv := mcp.NewServer(releaseSvc, config.CurrentBuildInfo().Version)
 	assets, embedded := webui.Assets()
 	router := httpapi.NewRouter(httpapi.Options{
-		Build:      config.CurrentBuildInfo(),
-		Store:      st,
-		KeyFile:    cfg.KeyFile,
-		Box:        box,
-		Logger:     logger,
-		WebAssets:  assets,
-		Unattended: unattendedSvc,
-		Auth:       authSvc,
-		Release:    releaseSvc,
-		MCP:        mcpSrv,
+		ConsoleAuth: cfg.ConsoleAuth,
+		Build:       config.CurrentBuildInfo(),
+		Store:       st,
+		KeyFile:     cfg.KeyFile,
+		Box:         box,
+		Logger:      logger,
+		WebAssets:   assets,
+		Unattended:  unattendedSvc,
+		Auth:        authSvc,
+		Release:     releaseSvc,
+		MCP:         mcpSrv,
 	})
 
 	srv := &http.Server{

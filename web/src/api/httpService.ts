@@ -144,9 +144,9 @@ export function createHttpService(): ModoraApi {
     },
 
     async getSession() {
-      const res = await req<{ authenticated: boolean; csrfToken?: string }>('/api/v1/sessions/current')
+      const res = await req<{ authenticated: boolean; csrfToken?: string; authMode?: 'password' | 'proxy' | 'none' }>('/api/v1/sessions/current')
       cachedCsrfToken = res.authenticated ? res.csrfToken : undefined
-      return { authenticated: res.authenticated }
+      return { authenticated: res.authenticated, authMode: res.authMode }
     },
 
     async login(password: string) {

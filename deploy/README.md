@@ -11,6 +11,8 @@
 
 ## 2. Docker Compose 部署（推荐）
 
+下文按默认密码模式部署。使用[免密或 Authelia 代理认证](../README.md#控制台认证)时，请按链接配置环境变量并跳过 `admin init`。
+
 仓库根目录的 [`../compose.yaml`](../compose.yaml) 默认仅将 `8765` 端口绑定到宿主机回环地址 `127.0.0.1:8765`，由前置 HTTPS 反向代理统一对外暴露。
 
 ```bash

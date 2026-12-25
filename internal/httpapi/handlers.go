@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"crypto/rand"
 	"errors"
 	"io"
 	"math"
@@ -20,6 +21,21 @@ import (
 
 func registerSessionRoutes(api *gin.RouterGroup, opts Options) {
 	api.GET("/sessions/current", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		if !opts.ConsoleAuth.Password() {
+			mode := opts.ConsoleAuth.Mode
+			if consoleActor(c, opts.ConsoleAuth) == "" {
+				c.JSON(http.StatusOK, gin.H{"authenticated": false, "authMode": mode})
+				return
+			}
+			token, _ := c.Cookie(csrfCookieName)
+			if token == "" {
+				token = rand.Text()
+				setCSRFCookie(c, token, time.Now().Add(30*24*time.Hour), opts)
+			}
+			c.JSON(http.StatusOK, gin.H{"authenticated": true, "authMode": mode, "csrfToken": token})
+			return
+		}
 		rawSession := sessionTokenFromRequest(c)
 		if opts.Auth != nil {
 			ok, err := opts.Auth.ValidateSession(c.Request.Context(), rawSession)
@@ -36,6 +52,10 @@ func registerSessionRoutes(api *gin.RouterGroup, opts Options) {
 	})
 
 	api.POST("/sessions", func(c *gin.Context) {
+		if !opts.ConsoleAuth.Password() {
+			writeError(c, http.StatusForbidden, "PASSWORD_AUTH_DISABLED", "控制台密码登录未启用")
+			return
+		}
 		if !checkCrossOrigin(c) {
 			writeError(c, http.StatusForbidden, "CSRF_ORIGIN_REJECTED", "cross-origin write request rejected")
 			return
@@ -89,6 +109,10 @@ func registerSessionRoutes(api *gin.RouterGroup, opts Options) {
 	})
 
 	api.DELETE("/sessions/current", func(c *gin.Context) {
+		if !opts.ConsoleAuth.Password() {
+			writeError(c, http.StatusForbidden, "PASSWORD_AUTH_DISABLED", "控制台密码登录未启用")
+			return
+		}
 		if !checkCrossOrigin(c) {
 			writeError(c, http.StatusForbidden, "CSRF_ORIGIN_REJECTED", "cross-origin write request rejected")
 			return

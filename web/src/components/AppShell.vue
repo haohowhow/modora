@@ -224,7 +224,7 @@ async function handleLockPreview() {
           </NButton>
 
           <NButton
-            v-if="!isMobile"
+            v-if="!isMobile && store.passwordLogin.value"
             size="small"
             quaternary
             circle
